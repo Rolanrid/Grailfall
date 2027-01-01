@@ -4,16 +4,22 @@
 #include "HexMapTypes.h"
 
 // ============================================================================
-// HexBrawl 地图生成器（纯数据 + 算法，不依赖 UProceduralMesh / 任何视图代码）
+// HexBrawl 地图生成器 v0.2（纯数据 + 算法，不依赖视图代码）
+//
+// 对齐 规则细则 v0.1 §2.1/§2.7/§2.8/§2.9 与 内容表 v0.1 §7/§8/§9：
+//   - 固定 8 区 1000 格（市中心160/商业街140/校园140/中央公园130/港区130/
+//     旧城区140/地铁枢纽130/圣杯区30），区域类型固定。
+//   - 高度按区域百分比精确分配；初始资源 64 / 事件 47（分区固定数）。
+//   - 每区 1 个出生候选格（共 7，h0、非资源/事件、永不毁）；圣杯格 1 个（h1、非资源/事件、永不毁）。
+//   - 空投按内容表 §8.1 的回合表；毁灭按内容表 §9.1 的回合表 + 每区 40% 上限。
+//   - 毁灭选格保证「圣杯区与每个非圣杯区之间仍有未被毁格组成的连通路径」。
 //
 // 用法：
 //   FHexMapGenerator Gen;
 //   FHexMapGenOptions Opts;
 //   FHexMapGenResult Map = Gen.GenerateMap(20260101, Opts);
-//   const FHexTile* Tile = Map.FindTile(FHexCoord(3, -2));
 //
-// 同 seed + 同 Opts 必然得到同一张图（所有随机都来自 seed 派生的
-// FRandomStream；外形/扇区分类用纯整数，不依赖浮点三角函数的跨平台差异）。
+// 同 seed + 同 Opts 必然得到同一张图。
 // ============================================================================
 
 /** 一次完整生成的结果，同时承担所有查询入口。 */
@@ -22,10 +28,11 @@ struct FHexMapGenResult
 	int32 Seed = 0;
 	FHexMapGenOptions Options;
 
-	TArray<FHexTile> Tiles;                         // 全部格子（按 R 再 Q 排序后的稳定顺序）
-	TArray<FHexRegion> Regions;                     // 区域；若启用圣杯区，Regions[0] 是圣杯区
+	TArray<FHexTile> Tiles;                         // 全部 1000 格（按 R 再 Q 排序的稳定顺序）
+	TArray<FHexRegion> Regions;                     // 8 个区域，下标 == RegionId（0 市中心 … 7 圣杯区）
 	TMap<FHexCoord, int32> CoordToTileIndex;        // 坐标 → Tiles 下标
-	int32 GrailTileIndex = INDEX_NONE;              // 圣杯格下标（未启用时 INDEX_NONE）
+	int32 GrailTileIndex = INDEX_NONE;              // 圣杯格下标（bEnableGrail=false 时 INDEX_NONE）
+	TArray<FHexCoord> SpawnCandidates;              // 7 个御主出生候选格（按区域 0..6 各 1 个）
 	FHexDestructionSchedule Destruction;            // 毁灭计划
 	FHexAirdropSchedule Airdrop;                    // 空投计划
 
@@ -66,8 +73,35 @@ struct FHexMapGenResult
 	bool HasGrailTile() const;
 	const FHexTile* GetGrailTile() const;
 
+	// ---------- 规则相关新增 ----------
+	/** 7 个御主出生候选格（按区域 0..6 各 1 个）。 */
+	const TArray<FHexCoord>& GetSpawnCandidates() const { return SpawnCandidates; }
+	/** 坐标是否是出生候选格。 */
+	bool IsSpawnCandidate(const FHexCoord& Coord) const;
+
+	/**
+	 * 圣杯格 1 环（六邻）中在图上、且不是圣杯格本身的坐标；用于 R13「靠近」转化的候选环。
+	 * 顺序为六邻方向（+q、+q-r、-r、-q、-q+r、+r），最多 6 个。
+	 */
+	TArray<FHexCoord> GetGrailRingCoords() const;
+
+	/**
+	 * R13「靠近」转化 helper（静态版）：按生成计划的状态，返回应转为 HighResource 的环内格。
+	 * 条件：bEnableGrail && bEnableGrailPush、圣杯格存在；环内、计划到 R12 为止仍为 Normal、
+	 * 未被 R12 前毁灭、不是出生格、不是预留精英格、不是圣杯格。不含单位占用判定。
+	 * 运行时若已发生资源/事件消耗（格变回普通），请用带 CurrentlyNormalCoords 的重载。
+	 */
+	TArray<FHexTileKindChange> BuildGrailApproachChanges() const;
+
+	/**
+	 * R13「靠近」转化 helper（运行时版）：由调用方给出「此刻仍是普通格」的坐标集合
+	 * （比如运行时自己的格型表），helper 再叠加静态排除条件（环内/非出生/非预留精英/未被毁灭等）。
+	 * 返回需要把 NewKind 改成 HighResource 的变化列表；单位占用由调用方先从集合里剔除。
+	 */
+	TArray<FHexTileKindChange> BuildGrailApproachChanges(const TArray<FHexCoord>& CurrentlyNormalCoords) const;
+
 	// ---------- 毁灭计划查询 ----------
-	/** 某一回合的完整毁灭计划；不存在（不在计划窗口内）返回 nullptr。 */
+	/** 某一回合的完整毁灭计划；不存在（不在计划窗口内 / 该回合无毁灭）返回 nullptr。 */
 	const FHexDestructionRound* FindDestructionRound(int32 Round) const;
 	/** 某一回合要被毁灭的全部格子。 */
 	TArray<FHexCoord> GetTilesDestroyedAtRound(int32 Round) const;
@@ -88,7 +122,7 @@ struct FHexMapGenResult
 	bool HasAirdropAtRound(int32 Round) const;
 	/** 取第 Round 回合的空投事件（仅空投回合成功）。 */
 	bool GetAirdropEventAtRound(int32 Round, FHexAirdropEvent& OutEvent) const;
-	/** 取回合区间 [FromRound, ToRound] 内的全部空投事件。 */
+	/** 取回合区间 [FromRound, ToRound] 内的全部空投事件（bHasAirdrop=true 的回合）。 */
 	TArray<FHexAirdropEvent> GetAirdropEventsInRange(int32 FromRound, int32 ToRound) const;
 	/** 第 Round 回合因空投计划而改变格型的格子。 */
 	TArray<FHexTileKindChange> GetAirdropTileChangesAtRound(int32 Round) const;
@@ -104,9 +138,9 @@ class FHexMapGenerator
 {
 public:
 	/**
-	 * 生成整张地图（外形 / 区域 / 高度 / 格型 / 毁灭计划 / 空投计划）。
+	 * 生成整张地图（区域 / 高度 / 出生候选 / 圣杯格 / 初始格型 / 毁灭计划 / 空投计划）。
 	 * @param Seed 随机种子；同 Seed + 同 Opts 结果完全一致。
-	 * @param Opts 机制开关与数值参数。
+	 * @param Opts 机制开关与计划窗口（固定数值表内置于生成器）。
 	 */
 	FHexMapGenResult GenerateMap(int32 Seed, const FHexMapGenOptions& Opts = FHexMapGenOptions()) const;
 };

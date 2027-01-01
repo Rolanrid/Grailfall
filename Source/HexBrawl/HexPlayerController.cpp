@@ -5,6 +5,7 @@
 #include "Engine/World.h"
 #include "Map/HexMapGen.h"
 #include "Combat/HexCombatBattle.h"
+#include "Game/HexMatch.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 
@@ -213,6 +214,39 @@ void AHexPlayerController::HexSelfTest()
 		States += FString::Printf(TEXT("[id=%d hp=%.0f state=%d atk=%d] "), UR.UnitId, UR.RemainingHP, (int32)UR.EndState, UR.Attacks);
 	}
 	Report += FString::Printf(TEXT("Combat ticks=%d elapsed=%.2f events=%d %s\n"), CR.TickCount, CR.ElapsedSeconds, CR.Events.Num(), *States);
+
+	// ---- 六 bot 无人值守整局 + 确定性 ----
+	for (int32 Run = 0; Run < 2; ++Run)
+	{
+		FHexMatch M;
+		FHexMatchStartParams P;
+		P.Seed = 20260101;
+		P.PlayerCount = 6;
+		if (!M.StartMatch(P))
+		{
+			Report += TEXT("Match start failed\n");
+			break;
+		}
+		int32 Steps = 0;
+		while (!M.IsGameOver() && Steps < 5000)
+		{
+			if (!M.AutoPlayStep(1000.f))
+			{
+				break;
+			}
+			++Steps;
+		}
+		Report += FString::Printf(TEXT("Match run%d: gameOver=%d rounds=%d victory=%d winner=%d steps=%d\n"),
+			Run, M.IsGameOver() ? 1 : 0, M.Result.Rounds, (int32)M.VictoryType, M.WinnerSeat, Steps);
+		if (Run == 0)
+		{
+			for (const FHexMatchPlayerResult& PR : M.Result.Players)
+			{
+				Report += FString::Printf(TEXT("  seat%d %s servant=%s rank=%d cup=%d mana=%d lv=%d hp=%d\n"),
+					PR.Seat, *PR.Agent, *PR.ServantId, PR.Rank, PR.bWonCup ? 1 : 0, PR.FinalMana, PR.FinalLevel, PR.FinalHp);
+			}
+		}
+	}
 
 	const FString OutPath = FPaths::ProjectDir() / TEXT("TestData/selftest_report.txt");
 	FFileHelper::SaveStringToFile(Report, *OutPath);

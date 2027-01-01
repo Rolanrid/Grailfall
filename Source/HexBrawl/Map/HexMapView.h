@@ -82,7 +82,8 @@ private:
 		GroupEvent = 9,
 		GroupGrail = 10,
 		GroupDestroyed = 11,
-		GroupCount = 12
+		GroupHighResource = 12,
+		GroupCount = 13
 	};
 
 	/** 视图自己保存的每格状态（不持有整份 FHexMapGenResult，省掉计划数据）。 */

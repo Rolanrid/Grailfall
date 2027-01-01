@@ -8,7 +8,7 @@
 // ============================================================================
 // 视图层实现
 //   颜色组：0..7 区域底色（City/Shopping/Campus/Park/Harbor/OldTown/Metro/Grail 区底色）
-//           + 8 Resource + 9 Event + 10 Grail 格 + 11 Destroyed
+//           + 8 Resource + 9 Event + 10 Grail 格 + 11 Destroyed + 12 HighResource
 //   每组一个 section，section 下标 == 颜色组号；组为空时清掉该 section。
 //   每组一个 MID（BasicShapeMaterial 的 Color 参数），不按格分组件/MID。
 // ============================================================================
@@ -54,6 +54,7 @@ namespace
 		case 9: return FLinearColor(0.62f, 0.24f, 0.80f); // Event 紫
 		case 10: return FLinearColor(1.00f, 0.80f, 0.20f); // Grail 格 金
 		case 11: return FLinearColor(0.03f, 0.03f, 0.035f); // Destroyed 焦黑
+		case 12: return FLinearColor(0.22f, 0.90f, 1.00f); // HighResource 亮青白
 		default: return FLinearColor(0.20f, 0.20f, 0.20f);
 		}
 	}
@@ -233,6 +234,7 @@ int32 AHexMapView::ComputeGroup(int32 TileIndex) const
 	case EHexTileKind::Resource: return GroupResource;
 	case EHexTileKind::Event: return GroupEvent;
 	case EHexTileKind::Grail: return GroupGrail;
+	case EHexTileKind::HighResource: return GroupHighResource;
 	default: return FMath::Clamp(static_cast<int32>(Tile.RegionType), 0, 7);
 	}
 }

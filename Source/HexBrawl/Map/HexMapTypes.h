@@ -5,50 +5,55 @@
 
 // ============================================================================
 // HexBrawl 地图数据模型（纯数据，无视图依赖）
+// v0.2：对齐 规则细则 v0.1 §2.1/§2.7/§2.8/§2.9 与 内容表 v0.1 §7/§8/§9。
 // 坐标复用 HexGrid.h 的 FHexCoord（尖顶 pointy-top，轴向 q/r）。
 // ============================================================================
 
-/** 区域类型（8 类）。 */
+/** 区域类型（8 类，固定）。RegionId 与枚举数值一一对应：0 市中心 … 7 圣杯区。 */
 enum class EHexRegionType : uint8
 {
-	City,      // 市中心：单位最大移动格数 +1
-	Shopping,  // 商业街：商店刷新折扣
-	Campus,    // 校园：经验加成
-	Park,      // 公园：回复 / 视野
-	Harbor,    // 港区：资源格更多
-	OldTown,   // 旧城区：事件格更多
-	Metro,     // 地铁枢纽：移动
-	Grail      // 圣杯区：永不毁灭，约 30 格
+	City,      // 市中心
+	Shopping,  // 商业街
+	Campus,    // 校园
+	Park,      // 中央公园
+	Harbor,    // 港区
+	OldTown,   // 旧城区
+	Metro,     // 地铁枢纽
+	Grail      // 圣杯区
 };
 
-/** 格子类型。 */
+/** 格子类型（HighResource 追加在末尾，保持旧数值兼容）。 */
 enum class EHexTileKind : uint8
 {
-	Normal,    // 普通格
-	Resource,  // 资源格：踩进去增加魔力
-	Event,     // 事件格：触发前只公开类型
-	Grail      // 圣杯所在格（在圣杯区内，全图 1 格）
+	Normal,        // 普通格
+	Resource,      // 普通资源格（+3 魔力）
+	Event,         // 事件格（触发前只公开类型）
+	Grail,         // 圣杯所在格（圣杯区内 1 格）
+	HighResource   // 高级资源格（+8 魔力；空投与 R13 靠近转化产生）
 };
 
 /**
- * 公开的事件类型。这里只定义「类型标签」，具体内容（选项/奖励/效果）
- * 由内容表定义，不在地图模块内。
+ * 公开的事件类型。只定义「类型标签」，具体事件 ID/选项/内容由内容表定义。
+ * 注：EliteMonster / AdvancedResource 是旧版遗留值，v0.2 生成器不再写入，
+ * 保留枚举值仅为旧代码编译兼容（空投不是事件，见 规则细则 §2.7）。
  */
 enum class EHexEventType : uint8
 {
-	None,             // 非事件
+	None,
 	Opportunity,      // 机遇
 	Calamity,         // 灾厄
 	Mystery,          // 神秘
-	EliteMonster,     // 空投：精英怪
-	AdvancedResource  // 空投：高级资源
+	EliteMonster,     // [legacy] 不再使用
+	AdvancedResource  // [legacy] 不再使用
 };
 
-/** 空投事件的种类（精英怪 / 高级资源交替出现）。 */
+/** 空投回合类型（按内容表 §8.1：普通资源 / 精英 / 高级资源）。 */
 enum class EHexAirdropKind : uint8
 {
-	EliteMonster,     // 精英怪
-	AdvancedResource  // 高级资源
+	None,
+	NormalResource,   // 该回合只做普通资源格 + 事件格
+	EliteMonster,     // 该回合出精英怪（+ 事件格）
+	AdvancedResource  // 该回合出高级资源格（+ 事件格）
 };
 
 namespace HexMap
@@ -77,82 +82,35 @@ namespace HexMap
 	{
 		return Distance(Coord, FHexCoord(0, 0));
 	}
-
-	/**
-	 * 把格子按绕原点的 60° 扇区分类（0..5，从 +Q 方向起逆时针）。
-	 * 纯整数判断，保证跨平台可复现；扇区边界线归入逆时针一侧的扇区。
-	 */
-	inline int32 Sector(const FHexCoord& Coord)
-	{
-		const int32 Q = Coord.Q;
-		const int32 R = Coord.R;
-		const int32 S = Q + R;
-		if (Q > 0 && R > 0) return 0;
-		if (Q < 0 && R > 0 && S > 0) return 1;
-		if (Q < 0 && R > 0 && S < 0) return 2;
-		if (Q < 0 && R < 0) return 3;
-		if (Q > 0 && R < 0 && S < 0) return 4;
-		if (Q > 0 && R < 0 && S > 0) return 5;
-		// 六条扇区边界射线
-		if (R == 0 && Q > 0) return 0;
-		if (Q == 0 && R > 0) return 1;
-		if (Q < 0 && S == 0) return 2;
-		if (R == 0 && Q < 0) return 3;
-		if (Q == 0 && R < 0) return 4;
-		if (Q > 0 && S == 0) return 5;
-		return 0; // 原点
-	}
 }
 
-/** 地图生成参数（机制开关 + 数值参数）。所有随机都来自 seed 派生的 FRandomStream。 */
+/**
+ * 地图生成参数。
+ * 地图规模、区域类型/格数、高度比例、初始资源/事件数、毁灭/空投节拍都由
+ * 规则细则与内容表固定（见 Doc/地图设计.md 的固定表），不再随机或自由配置。
+ * 这里只保留会影响「生成什么数据」的机制开关与计划窗口。
+ */
 struct FHexMapGenOptions
 {
-	// ---- 外形与规模 ----
-	int32 TargetTileCount = 1000;   // 目标格数（会被夹到 [MinTileCount, MaxTileCount]）
-	int32 MinTileCount = 900;       // 允许下限
-	int32 MaxTileCount = 1100;      // 允许上限
+	// ---- 机制开关（语义对齐 规则细则 §9.1 中会影响地图数据的部分）----
+	bool bEnableCellDestruction = true;   // false: 无毁灭计划/预告（也无奇数额外毁灭）
+	bool bEnableGrail = true;             // false: 无圣杯格；无 R13 靠近转化；无奇数额外毁灭
+	bool bEnableGrailPush = true;         // false: 无奇数额外毁灭；R13 靠近转化 helper 返回空（需 bEnableGrail）
+	bool bEnableAirdrop = true;           // false: 无精英怪、无空投格型转化
+	bool bEnableAirdropMonsters = true;   // false: 只关精英怪（仍做空投格型转化）
+	bool bEnableAirdropCellMarking = true;// false: 只关空投格型转化（仍出精英怪）
+	bool bEnableTerrainHeight = true;     // false: 生成时全部高度为 0（平地图/调试；规则按 h0 处理）
 
-	// ---- 区域 ----
-	int32 RegionCount = 10;         // 区域数，内部夹到 [9, 12]
-	int32 GrailRegionSize = 30;     // 圣杯区格数（约 30）
+	// ---- 计划窗口 ----
+	int32 PlannedRounds = 30;             // 毁灭/空投计划覆盖回合数（回合从 1 起；规则默认 MaxRounds=30）
+	int32 GrailApproachRound = 13;        // R13 靠近转化发生的回合（影响 helper 与空投模拟）
 
-	// ---- 地形高度（0/1/2）----
-	int32 HighTerrainBlobCount = 4;
-	int32 LowTerrainBlobCount = 5;
-	int32 HighTerrainMinRadius = 2;
-	int32 HighTerrainMaxRadius = 4;
-	int32 LowTerrainMinRadius = 2;
-	int32 LowTerrainMaxRadius = 4;
-
-	// ---- 初始格型比例 ----
-	float ResourceFraction = 0.05f;  // 资源格比例（0..1）
-	float EventFraction = 0.05f;     // 事件格比例（0..1）
-	float HarborResourceBias = 1.5f; // 港区资源格比例倍率
-	float OldTownEventBias = 1.5f;   // 旧城区事件格比例倍率
-
-	// ---- 机制开关 ----
-	bool bEnableDestruction = true;   // 是否生成毁灭计划
-	bool bEnableAirdrop = true;       // 是否生成空投计划与每回合格型转化
-	bool bEnableEvents = true;        // 是否允许事件格 / 事件类型
-	bool bEnableResources = true;     // 是否允许资源格
-	bool bEnableGrail = true;         // 是否生成圣杯区与圣杯格
-	bool bEnableTerrainHeight = true; // 是否生成高度（关闭时全为 0）
-
-	// ---- 毁灭计划 ----
-	int32 PlannedRounds = 20;                  // 计划覆盖的回合数（回合从 1 开始）
-	int32 DestructionStartRound = 4;           // 从第几回合开始毁灭
-	float DestructionFractionPerRound = 0.03f; // 每区每回合按「该区剩余可毁格」的比例抽
-	int32 MinDestructionPerRegionPerRound = 1; // 每区每回合至少毁几格（可用格足够时）
-	int32 MaxDestructionPerRegionPerRound = 6; // 每区每回合至多毁几格
-	int32 MinRemainingTilesPerRegion = 2;      // 每区至少保留多少格（保证不会整区全毁）
-
-	// ---- 空投计划与每回合格型转化 ----
-	int32 AirdropFirstRound = 6;                 // 第一次空投回合
-	int32 AirdropInterval = 4;                   // 每隔 N 回合空投一次
-	bool bAirdropStartsElite = true;              // true=首次精英怪，之后交替；false 反之
-	int32 EliteSpawnCandidateCount = 3;           // 精英怪候选格数量
-	float AirdropResourceConvertChance = 0.002f;  // 每回合每个普通格变资源格的概率
-	float AirdropEventConvertChance = 0.002f;     // 每回合每个普通格变事件格的概率
+	// 已移除的旧参数：TargetTileCount / MinTileCount / MaxTileCount / RegionCount /
+	// GrailRegionSize / ResourceFraction / EventFraction / HarborResourceBias /
+	// OldTownEventBias / DestroyFraction 系列 / AirdropFirstRound / AirdropInterval /
+	// EliteSpawnCandidateCount / AirdropResourceConvertChance / AirdropEventConvertChance /
+	// bEnableDestruction / bEnableEvents / bEnableResources 等。
+	// 原因：规则 v0.1 已固定 8 区 1000 格、固定节拍与固定数量；旧随机参数不再合法。
 };
 
 /** 一个六角格的全部地图数据。 */
@@ -163,14 +121,16 @@ struct FHexTile
 	EHexTileKind Kind = EHexTileKind::Normal;
 	EHexEventType EventType = EHexEventType::None; // 仅事件格有效
 	int32 Height = 0;                              // 地形高度等级 0/1/2
+	bool bIsSpawnCandidate = false;                // 御主出生候选格（每个非圣杯区 1 个，共 7 个；永不毁灭，非资源/事件）
 };
 
-/** 一个连通区域（一片六边形格）。RegionId 等于它在结果 Regions 数组中的下标。 */
+/** 一个连通区域（一片六边形格）。 */
 struct FHexRegion
 {
 	int32 RegionId = INDEX_NONE;
 	EHexRegionType Type = EHexRegionType::City;
-	FHexCoord Center;            // 生长种子格（圣杯区即圣杯格坐标）
+	FHexCoord Center;            // 供旧代码兼容：非圣杯区=该区出生候选格；圣杯区=圣杯格（无圣杯格时有值）
+	int32 DestroyQuota = 0;      // 整局累计可毁上限 floor(原格数×40%)；圣杯区 0
 	TArray<FHexCoord> Cells;     // 区域内所有格（按全局格序排序）
 };
 
@@ -193,19 +153,30 @@ struct FHexDestructionRound
 	const FHexRegionDestruction* FindRegionDestruction(int32 RegionId) const;
 };
 
-/** 毁灭计划总表：Rounds 按回合升序，每回合一项（即使该回合没有格子可毁也有一项）。 */
+/** 毁灭计划总表：Rounds 按回合升序，只包含规则表里实际有毁灭的回合（含压迫额外回合）。 */
 struct FHexDestructionSchedule
 {
 	TArray<FHexDestructionRound> Rounds;
 };
 
-/** 一次空投事件。 */
+/** 一次空投（回合开始执行）。 */
 struct FHexAirdropEvent
 {
 	int32 Round = 0;
-	EHexAirdropKind Kind = EHexAirdropKind::EliteMonster;
-	EHexEventType EventType = EHexEventType::None; // EliteMonster 或 AdvancedResource
-	TArray<FHexCoord> SpawnCoords; // 精英怪：候选刷新格（若干）；高级资源：资源所在格（1 格）
+	EHexAirdropKind Kind = EHexAirdropKind::None;
+	EHexEventType EventType = EHexEventType::None; // [legacy] 恒为 None；空投不是事件
+
+	// 精英怪（按内容表 §8.1 的数量在生成时预选好格子；运行时可从候选里用/再随机）
+	int32 EliteNormalCount = 0;
+	int32 EliteStrongCount = 0;
+	TArray<FHexCoord> EliteNormalSpawnCoords;
+	TArray<FHexCoord> EliteStrongSpawnCoords;
+	TArray<FHexCoord> SpawnCoords; // 旧字段兼容：普通精英 + 强化精英的全部候选格
+
+	// 本回合实际新增的格（数量不足时少于内容表目标）
+	int32 NewResourceCount = 0;
+	int32 NewHighResourceCount = 0;
+	int32 NewEventCount = 0;
 };
 
 /** 一个格子的格型变化（空投计划里使用）。 */
@@ -220,12 +191,12 @@ struct FHexTileKindChange
 struct FHexAirdropRound
 {
 	int32 Round = 0;
-	bool bHasAirdrop = false;
+	bool bHasAirdrop = false; // 该回合按规则有空投且至少一个分量开启
 	FHexAirdropEvent Event;
 	TArray<FHexTileKindChange> TileChanges;
 };
 
-/** 空投计划总表：Rounds 覆盖回合 1..PlannedRounds，每回合一项。 */
+/** 空投计划总表：bEnableAirdrop=true 时 Rounds 覆盖回合 1..PlannedRounds，每回合一项。 */
 struct FHexAirdropSchedule
 {
 	TArray<FHexAirdropRound> Rounds;
