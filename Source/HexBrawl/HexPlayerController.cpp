@@ -3,6 +3,10 @@
 #include "HexGameMode.h"
 #include "HexGrid.h"
 #include "Engine/World.h"
+#include "Map/HexMapGen.h"
+#include "Combat/HexCombatBattle.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 
 AHexPlayerController::AHexPlayerController()
 {
@@ -134,4 +138,50 @@ void AHexPlayerController::HexSelectUnit(int32 Index)
 	{
 		GM->SelectUnit(Index - 1);
 	}
+}
+
+void AHexPlayerController::HexSelfTest()
+{
+	FString Report;
+
+	// ---- 地图生成：固定 seed 冒烟 ----
+	FHexMapGenerator Gen;
+	FHexMapGenOptions Opts;
+	const FHexMapGenResult Map = Gen.GenerateMap(20260101, Opts);
+	Report += TEXT("=== HexBrawl self test ===\n");
+	Report += Map.DescribeSummary() + TEXT("\n");
+	Report += FString::Printf(TEXT("Tiles=%d Regions=%d HasGrail=%d DestroyR4=%d AirdropR6=%d\n"),
+		Map.NumTiles(), Map.NumRegions(), Map.HasGrailTile() ? 1 : 0,
+		Map.GetTilesDestroyedAtRound(4).Num(), Map.HasAirdropAtRound(6) ? 1 : 0);
+
+	const FHexMapGenResult Map2 = Gen.GenerateMap(20260101, Opts);
+	Report += FString::Printf(TEXT("Deterministic=%d\n"), Map2.DescribeSummary() == Map.DescribeSummary() ? 1 : 0);
+
+	// ---- 自动战斗：两个常规单位互相打 ----
+	FHexCombatSettings CS;
+	CS.TimeLimitSeconds = 5.f;
+	CS.FixedTimeStepSeconds = 0.05f;
+	CS.bShuffleActivationOrder = false;
+
+	TArray<FHexCombatUnit> Units;
+	FHexCombatUnit A;
+	A.UnitId = 1; A.OwnerPlayerId = 1; A.Kind = EHexCombatUnitKind::Regular;
+	A.Position = FVector2D(0.0, 0.0); A.HP = 30.f; A.MaxHP = 30.f; A.ATK = 10.f; A.Range = 200.f; A.VisionRadius = 600.f;
+	Units.Add(A);
+	FHexCombatUnit B;
+	B.UnitId = 2; B.OwnerPlayerId = 2; B.Kind = EHexCombatUnitKind::Regular;
+	B.Position = FVector2D(300.0, 0.0); B.HP = 30.f; B.MaxHP = 30.f; B.ATK = 10.f; B.Range = 200.f; B.VisionRadius = 600.f;
+	Units.Add(B);
+
+	const FHexCombatResult CR = HexCombat::ExecuteBattle(Units, CS, 7);
+	FString States;
+	for (const FHexCombatUnitResult& UR : CR.Units)
+	{
+		States += FString::Printf(TEXT("[id=%d hp=%.0f state=%d atk=%d] "), UR.UnitId, UR.RemainingHP, (int32)UR.EndState, UR.Attacks);
+	}
+	Report += FString::Printf(TEXT("Combat ticks=%d elapsed=%.2f events=%d %s\n"), CR.TickCount, CR.ElapsedSeconds, CR.Events.Num(), *States);
+
+	const FString OutPath = FPaths::ProjectDir() / TEXT("TestData/selftest_report.txt");
+	FFileHelper::SaveStringToFile(Report, *OutPath);
+	UE_LOG(LogTemp, Display, TEXT("%s"), *Report);
 }

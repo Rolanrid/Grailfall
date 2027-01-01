@@ -25,6 +25,10 @@ public:
 	UFUNCTION(Exec)
 	void HexSelectUnit(int32 Index);
 
+	/** 控制台调试：跑一遍地图生成 & 战斗模块的冒烟自检，结果写到 TestData/selftest_report.txt */
+	UFUNCTION(Exec)
+	void HexSelfTest();
+
 private:
 	AHexGameMode* GetHexGameMode() const;
 	bool CursorToGround(FVector& OutPoint) const;
