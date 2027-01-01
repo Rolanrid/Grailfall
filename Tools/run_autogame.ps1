@@ -7,7 +7,7 @@
     （2027-01-01 实测；797ce4a 之后带完整 provenance）：
       * 6 个 bot 各开一局 FHexMatch，种子依次为 Seed..Seed+Count-1；
       * 每局一行 JSONL 写到 TestData\results_<stamp>-<pid>.jsonl（游戏自己挑文件名）；
-      * 新行带 runId/gameId/commit/worktreeDirty/build/rulesVersion/design/34 项 toggles/
+      * 新行带 runId/gameId/commit/worktreeDirty/build/rulesVersion/design/35 项 toggles（a269316 起）/
         ruleOverrides/rounds/victory{type,winnerSeat,round}/players[].master 等完整字段，
         仍不写 schemaVersion；stats.ps1 会把这种“完整原生行”当完整行，只补 schemaVersion=1
         并按完整 schema 校验。旧版精简行仍会被兼容并警告。
@@ -203,7 +203,7 @@ Write-Output ('已生成 job: {0}' -f $jobPath)
 Write-Output ('design={0}; games={1}; seeds=[{2} .. {3}] (连续); out={4}' -f $Design, $Games, $seeds[0], $seeds[$seeds.Count - 1], $OutFile)
 Write-Output ('来源: commit={0}; branch={1}; worktreeDirty={2}' -f $commit, $branch, $worktreeDirty)
 if (-not $TogglesFile) {
-    Write-Output '提示: 未给 -TogglesFile；job.togglesOverride=null。当前入口只按默认规则跑；结果会把实际生效的 34 项 toggles 写出来。'
+    Write-Output '提示: 未给 -TogglesFile；job.togglesOverride=null。当前入口只按默认规则跑；结果会把实际生效的 35 项 toggles 写出来（a269316 起；旧样本为 34 项）。'
 }
 
 if ($DryRun) {

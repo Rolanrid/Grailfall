@@ -96,7 +96,7 @@ if ($seedBase -lt 0 -or $seedBase -gt 2147483647 -or ($seedBase + $games - 1) -g
 }
 
 if ($null -ne $job.togglesOverride -or $null -ne $job.ruleOverrides) {
-    Write-Output 'ERROR: 当前 HexAutoGames 只接受 Count/Seed，不支持 togglesOverride / ruleOverrides；这些覆盖没被应用，不能伪称已生效。请用默认规则，或先扩展游戏入口。'
+    Write-Output 'ERROR: 当前 HexAutoGames/HexAutoGamesDesign 只接受 Count/Seed/Design，不支持 togglesOverride / ruleOverrides 覆盖；这些覆盖没被应用，不能伪称已生效。请用默认规则，或先扩展游戏入口。'
     exit 2
 }
 $design = [string]$job.design
