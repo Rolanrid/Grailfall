@@ -42,6 +42,13 @@
 .PARAMETER PermutationSeed
     传给 stats.ps1；默认 20270101。
 
+.PARAMETER ReportTitle
+    comparison.md 的一级标题；默认“调值前后对比报告（两批分别统计，不合并）”。
+
+.PARAMETER ConditionNote
+    可选。写在报告开头的“对比条件标注”，用于说明两版之间机制/条件的变化（例如任务轮换、阈值恢复）。
+    即使 seed/design/暴露相同，也只能说明数据层面对齐，不代表机制完全相同。
+
 .NOTES
     PowerShell 5.1 兼容；本文件必须保持 UTF-8 BOM。
     退出码：0 成功；2 参数/输入/可比性校验失败；3 stats.ps1 调用或输出生成失败。
@@ -56,7 +63,9 @@ param(
     [int]$MinGames = 300,
     [double]$Alpha = 0.05,
     [int]$Permutations = 0,
-    [int]$PermutationSeed = 20270101
+    [int]$PermutationSeed = 20270101,
+    [string]$ReportTitle = '调值前后对比报告（两批分别统计，不合并）',
+    [string]$ConditionNote = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -345,10 +354,14 @@ try {
         $null = $sb.AppendLine($Text)
     }
 
-    Add-Line '# 调值前后对比报告（两批分别统计，不合并）'
+    Add-Line ('# ' + $ReportTitle)
     Add-Line ''
     Add-Line ('> 由 `Tools/compare_batches.ps1` 生成；生成时间 {0}。两批分别调用 `stats.ps1`，**未合并原始文件或样本**；下表仅为描述性前后对比。' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
     Add-Line ''
+    if (-not [string]::IsNullOrWhiteSpace($ConditionNote)) {
+        Add-Line ('> **对比条件标注：** ' + $ConditionNote)
+        Add-Line ''
+    }
     Add-Line '## 受控性校验'
     Add-Line ''
     Add-Line ('- 同一 design：`{0}`；同一 seed 集合（{1} 个），局数 {2}。' -f $beforeDesigns[0], $beforeSeeds.Count, $before.meta.games)
