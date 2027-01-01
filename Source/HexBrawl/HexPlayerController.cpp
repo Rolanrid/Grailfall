@@ -490,6 +490,8 @@ void AHexPlayerController::HexAutoGamesInternal(int32 Count, int32 Seed, const F
 		FHexMatchStartParams P;
 		P.Seed = Seed + i;
 		P.PlayerCount = 6;
+		static const TCHAR* AgentNames[6] = { TEXT("阿誊"), TEXT("烛"), TEXT("罗盘"), TEXT("刃"), TEXT("绘"), TEXT("秤") };
+		P.PlayerNames = { AgentNames[0], AgentNames[1], AgentNames[2], AgentNames[3], AgentNames[4], AgentNames[5] };
 		if (bServantRotate)
 		{
 			// 每局三从者各两份，逐局轮换席位
@@ -542,8 +544,9 @@ void AHexPlayerController::HexAutoGamesInternal(int32 Count, int32 Seed, const F
 		{
 			const FHexMatchPlayerResult& PR = M.Result.Players[pi];
 			if (pi > 0) { Line += TEXT(","); }
+			const TCHAR* AgentName = AgentNames[FMath::Clamp(PR.Seat - 1, 0, 5)];
 			Line += FString::Printf(TEXT("{\"seat\":%d,\"agent\":\"%s\",\"master\":\"%s\",\"servant\":\"%s\",\"rank\":%d,\"wonCup\":%s,\"finalMana\":%d,\"finalLevel\":%d,\"finalHp\":%d,\"finalCharm\":%d,\"commandSpellsUsed\":%d,\"eliminatedRound\":%d}"),
-				PR.Seat, *PR.Agent, *PR.MasterId, *PR.ServantId, PR.Rank, PR.bWonCup ? TEXT("true") : TEXT("false"),
+				PR.Seat, AgentName, *PR.MasterId, *PR.ServantId, PR.Rank, PR.bWonCup ? TEXT("true") : TEXT("false"),
 				PR.FinalMana, PR.FinalLevel, PR.FinalHp, PR.FinalCharm, PR.CommandSpellsUsed, PR.EliminatedRound);
 		}
 		Line += TEXT("]}\n");
