@@ -11,9 +11,9 @@
         ruleOverrides/rounds/victory{type,winnerSeat,round}/players[].master 等完整字段，
         仍不写 schemaVersion；stats.ps1 会把这种“完整原生行”当完整行，只补 schemaVersion=1
         并按完整 schema 校验。旧版精简行仍会被兼容并警告。
-      * Design 支持 baseline / servant-rotate / seat-mirror；后两者走 HexAutoGamesDesign，
-        按席位固定从者并逐局轮转。注意当前 seat-mirror 与 servant-rotate 使用同一套
-        从者轮转配法，不是“六席完全一致”的镜像（runner 会警告，见测试计划）。
+      * Design 支持 baseline / servant-rotate / seat-mirror；后两者走 HexAutoGamesDesign：
+        servant-rotate 每局三名从者各两份、逐局轮换席位；seat-mirror 每局六席全用同一从者、
+        逐局轮换（db5bd14 起，真正的席位镜像）。
 
     本脚本先生成 job（TestData\runs\run_*.json），再调用 runner
     （默认 Tools\autoplay_runner.ps1；可用 -RunnerScript 替换）：
@@ -40,8 +40,8 @@
 
 .PARAMETER Design
     当前入口支持的 design：baseline / servant-rotate / seat-mirror。同一批只写一种；
-    runner 会把后两者作为第三参数传给 HexAutoGamesDesign。注意当前实现里
-    seat-mirror 与 servant-rotate 的从者配法相同，不能当作真正的席位镜像。
+    runner 会把后两者作为第三参数传给 HexAutoGamesDesign。seat-mirror = 每局六席同从者、
+    逐局轮换；servant-rotate = 每局三从者各两份、逐局轮换席位。
 
 .PARAMETER OutFile
     结果 JSONL。相对路径以项目根为准；必须位于 TestData 下；默认

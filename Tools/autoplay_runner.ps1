@@ -19,11 +19,10 @@
 
     当前 HexAutoGames 的边界（2027-01-01，797ce4a 之后）：
       - HexAutoGames <Count> <Seed>：baseline；HexAutoGamesDesign <Count> <Seed> <Design>
-        支持 baseline / servant-rotate / seat-mirror，后两者按席位固定从者并逐局轮转；
+        支持 baseline / servant-rotate / seat-mirror：servant-rotate 每局三名从者各两份并逐局轮换席位；
+        seat-mirror 每局六席全用同一从者、逐局轮换（db5bd14 起，真正的席位镜像）；
       - 结果已带 runId/design/toggles/commit/worktreeDirty/... 等完整 provenance；
       - 仍不接受 toggles / ruleOverrides 覆盖，结果也不会写这些覆盖值；
-      - design=seat-mirror 在当前引擎里实际与 servant-rotate 使用同一从者轮转配法
-        （不是六席完全同配的镜像），runner 会警告，不能把它用于“席位镜像”结论。
     所以本 runner 会拒绝：
       - job 里非空的 togglesOverride / ruleOverrides（未实际生效）；
       - 不在 baseline / servant-rotate / seat-mirror 之内的 design；
@@ -108,9 +107,6 @@ if ($supportedDesigns -notcontains $designLower) {
     exit 2
 }
 $design = $designLower
-if ($designLower -eq 'seat-mirror') {
-    Write-Output 'WARNING: 当前 HexAutoGamesDesign 的 seat-mirror 实际使用与 servant-rotate 相同的逐席轮转配从者（每席固定不同从者），不是“六席完全一致”的席位镜像；这批数据不能用于席位镜像结论（见 Doc/测试计划.md §2.5/§0.1）。'
-}
 
 $projectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if ($null -ne $job.PSObject.Properties['projectRoot'] -and $job.projectRoot) {

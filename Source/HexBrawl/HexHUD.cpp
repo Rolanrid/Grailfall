@@ -71,4 +71,25 @@ void AHexHUD::DrawHUD()
 			DrawText(Info, HoverColor, 28.f, Y, Font, 1.15f);
 		}
 	}
+	Y += 26.f;
+
+	// 对局状态（当前：全 bot 观战演示）
+	const FHexMatch& M = GM->GetMatch();
+	if (M.PlayerCount > 0 && M.Round > 0)
+	{
+		const FLinearColor MatchColor(0.95f, 0.85f, 0.55f, 1.f);
+		if (M.IsGameOver())
+		{
+			DrawText(FString::Printf(TEXT("对局结束：%s  胜者 %d号"), HexVictoryTypeName(M.VictoryType), M.WinnerSeat), MatchColor, 28.f, Y, Font, 1.15f);
+		}
+		else
+		{
+			DrawText(FString::Printf(TEXT("对局：第 %d 回合 · %s · 剩余 %.0f 秒"), M.Round, HexMatchPhaseName(M.Phase), M.RemainingSeconds), MatchColor, 28.f, Y, Font, 1.15f);
+		}
+		Y += 24.f;
+		if (const FHexMatchPlayer* P = M.GetPlayer(1))
+		{
+			DrawText(FString::Printf(TEXT("1号：魔力 %d  等级 %d  经验 %d  魅力 %d  御主HP %.0f  令咒 %d/3"), P->Mana, P->Level, P->Exp, P->Charm, P->MasterHP, P->CommandSpells), HintColor, 28.f, Y, Font, 1.0f);
+		}
+	}
 }

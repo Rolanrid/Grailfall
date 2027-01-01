@@ -4,6 +4,7 @@
 #include "GameFramework/GameModeBase.h"
 #include "HexGrid.h"
 #include "Map/HexMapGen.h"
+#include "Game/HexMatch.h"
 #include "HexGameMode.generated.h"
 
 class AHexUnit;
@@ -36,6 +37,8 @@ public:
 	AHexGrid* GetGrid() const { return Grid; }
 	const FHexMapGenResult& GetMap() const { return MapData; }
 	AHexMapView* GetMapView() const { return MapView; }
+	FHexMatch& GetMatch() { return Match; }
+	const FHexMatch& GetMatch() const { return Match; }
 
 	// 地图查询（PlayerController / HUD 用）
 	bool IsOnBoard(const FHexCoord& C) const { return MapData.IsOnMap(C); }
@@ -60,6 +63,15 @@ private:
 	void SpawnUnits();
 	void RefreshHighlights();
 	void ApplyCamera();
+
+	/** 对局：启动 match（当前为全 bot 观战演示），每帧推进并同步棋子 */
+	void StartMatchDemo();
+	void TickMatch(float DeltaSeconds);
+	void SyncTokens();
+
+	FHexMatch Match;
+	float AutoStepAccum = 0.f;
+	UPROPERTY() TMap<int32, TObjectPtr<AHexUnit>> Tokens;
 
 	bool FindPath(const FHexCoord& From, const FHexCoord& To, TArray<FHexCoord>& OutPath) const;
 	bool IsOccupied(const FHexCoord& C) const;

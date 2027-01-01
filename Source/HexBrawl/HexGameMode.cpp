@@ -29,6 +29,7 @@ void AHexGameMode::StartPlay()
 void AHexGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	TickMatch(DeltaSeconds);
 }
 
 void AHexGameMode::BuildWorld()
@@ -55,11 +56,130 @@ void AHexGameMode::BuildWorld()
 		MapView->BuildFromMap(MapData);
 	}
 
-	// 灯光、相机、六枚棋子
+	// 灯光、相机、对局
 	SpawnLight();
 	SpawnCamera();
-	SpawnUnits();
+	StartMatchDemo();
+	SyncTokens();
 	RefreshHighlights();
+}
+
+void AHexGameMode::StartMatchDemo()
+{
+	FHexMatchStartParams P;
+	P.Seed = GameSeed;
+	P.PlayerCount = 6;
+	Match.StartMatch(P);
+	Match.BeginRound(1);
+	AutoStepAccum = 0.f;
+}
+
+void AHexGameMode::TickMatch(float DeltaSeconds)
+{
+	if (Match.IsGameOver() || Match.Phase == EHexMatchPhase::Lobby)
+	{
+		return;
+	}
+	AutoStepAccum += DeltaSeconds;
+	// 观战演示：每 1.2 秒推进一个阶段（全 bot 自动行动）
+	if (AutoStepAccum >= 1.2f)
+	{
+		AutoStepAccum = 0.f;
+		Match.AutoPlayStep(1000.f);
+		SyncTokens();
+	}
+}
+
+void AHexGameMode::SyncTokens()
+{
+	UWorld* World = GetWorld();
+	if (!World || !Grid)
+	{
+		return;
+	}
+
+	struct FTokenWant { FHexCoord Coord; FLinearColor Color; };
+	TMap<int32, FTokenWant> Want;
+	const FString NoneName = TEXT("");
+
+	for (const FHexMatchPlayer& P : Match.Players)
+	{
+		if (P.bEliminated)
+		{
+			continue;
+		}
+		// 御主
+		if (P.MasterUid != INDEX_NONE)
+		{
+			FTokenWant W; W.Coord = P.MasterCoord; W.Color = P.Color;
+			Want.Add(P.MasterUid, W);
+		}
+		// 从者
+		if (P.bHasServant && !P.Servant.State.bPermanentlyDead)
+		{
+			FTokenWant W; W.Coord = P.Servant.Coord; W.Color = P.Color * 0.8f + FLinearColor(0.2f, 0.2f, 0.2f);
+			Want.Add(P.Servant.Uid, W);
+		}
+		// 场上常规弈子
+		for (const FHexMatchUnit& U : P.Units)
+		{
+			if (U.bDeployed)
+			{
+				FTokenWant W; W.Coord = U.Coord; W.Color = P.Color * 0.75f + FLinearColor(0.15f, 0.15f, 0.15f);
+				Want.Add(U.Uid, W);
+			}
+		}
+	}
+	// 精英怪
+	for (const FHexMatchElite& E : Match.Elites)
+	{
+		if (E.bAlive)
+		{
+			FTokenWant W; W.Coord = E.Coord; W.Color = FLinearColor(0.85f, 0.25f, 0.25f);
+			Want.Add(E.Uid, W);
+		}
+	}
+
+	// 删掉已不存在的 token
+	TArray<int32> ToRemove;
+	for (auto& Kv : Tokens)
+	{
+		if (!Want.Contains(Kv.Key))
+		{
+			ToRemove.Add(Kv.Key);
+		}
+	}
+	for (int32 Uid : ToRemove)
+	{
+		if (TObjectPtr<AHexUnit> Tok = Tokens.FindRef(Uid))
+		{
+			Tok->Destroy();
+		}
+		Tokens.Remove(Uid);
+	}
+
+	// 新增 / 更新位置
+	for (auto& Kv : Want)
+	{
+		const FTokenWant& W = Kv.Value;
+		const FVector Pos = AHexMapView::TileToWorld(W.Coord) + FVector(0.f, 0.f, 55.f + Match.MapData.Height(W.Coord) * 15.f);
+		if (TObjectPtr<AHexUnit>* Found = Tokens.Find(Kv.Key))
+		{
+			if (*Found)
+			{
+				(*Found)->SetActorLocation(Pos);
+			}
+		}
+		else
+		{
+			AHexUnit* Tok = World->SpawnActor<AHexUnit>(AHexUnit::StaticClass(), FTransform(Pos));
+			if (Tok)
+			{
+				Tok->InitUnit(Grid, W.Coord, W.Color, NoneName);
+				Tokens.Add(Kv.Key, Tok);
+			}
+		}
+	}
 }
 
 void AHexGameMode::SpawnLight()

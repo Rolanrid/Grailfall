@@ -56,7 +56,7 @@ enum class EHexMatchEntityKind : uint8
 	Elite
 };
 
-/** 二阶段进攻优先级（规则 6.2）。v1 只记录并通过 SetPreferredEnemy 部分传给 HexCombat；类别优先级尚未接入战斗引擎。 */
+/** 二阶段进攻优先级（规则 6.2）；已通过 FHexCombatSideCommand::TargetPriority 传给战斗引擎。 */
 enum class EHexMatchAttackPriority : uint8
 {
 	Nearest,
@@ -172,6 +172,8 @@ struct FHexMatchServant
 	int32 SpiritRecoverRound = INDEX_NONE;
 	/** 变无主的回合（R+3 回合结束时仍未被夺取则消散）。 */
 	int32 UnownedSinceRound = INDEX_NONE;
+	/** 无主时“上一任御主”；>0 且该玩家存活时，B 魅力取其当前魅力（4.6 第②种）。 */
+	int32 PreviousOwnerSeat = 0;
 	/** 到本回合结束的护盾（P3 也可吸收伤害）。 */
 	float Shield = 0.f;
 	float P3AttackMultiplier = 1.f;
@@ -195,7 +197,7 @@ struct FHexMatchServant
 	int32 SkillShieldRangeOverride[3] = { 0, 0, 0 };
 	bool bQuestCompleted = false;
 
-	/** 从内容表取得的战斗/属性值（后续任务/武装修改尚未回写）。 */
+	/** 从内容表取得的战斗/属性值；任务/武装的属性修改会回写到这里。 */
 	float ATK = 0.f;
 	float AttackInterval = 1.f;
 	int32 VisionCells = 0;
@@ -501,7 +503,7 @@ struct FHexMatch
 	bool AdvancePhase();
 	/** 推进时钟；阶段到点自动 AdvancePhase；事件超时自动选默认项。 */
 	void Tick(float DeltaSeconds);
-	/** 手动终局（v1：强制 WinnerSeat 按 only_master_left 结束；无合法赢家则 Abort）。 */
+	/** 手动终局：仅当场上只剩 InWinnerSeat 时记 only_master_left，否则 Abort。 */
 	bool EndMatch(int32 InWinnerSeat);
 
 	// ===================================================================== 查询
@@ -537,7 +539,7 @@ struct FHexMatch
 	bool SetPreferredEnemy(int32 Seat, int32 EnemySeat);
 	bool SetReady(int32 Seat, bool bReady = true);
 
-	/** 令咒：恢复（P1）、处决（P1/P2）；强制是 P3 加成，v1 仅接口占位。 */
+	/** 令咒：恢复（P1）、处决（P1/P2）；强制（P2）在三阶段快照中生效。 */
 	bool CommandSpellRestore(int32 Seat);
 	bool CommandSpellExecute(int32 Seat);
 	bool CommandSpellForce(int32 Seat, int32 TargetUnitUid = INDEX_NONE);
@@ -549,7 +551,7 @@ struct FHexMatch
 
 	bool ChoosePendingEvent(int32 Seat, int32 OptionIndex);
 
-	/** v1：只做阶段/冷却/从者存在校验，技能效果由内容表的解释器后续接入；当前总是返回 false（不扣冷却）。 */
+	/** P1/P2 主动技能；单目标/格子旧签名。多目标（如星落）用 UseServantSkillMulti。 */
 	bool UseServantSkill(int32 Seat, int32 SkillIndex, int32 TargetUid = INDEX_NONE, FHexCoord TargetCoord = FHexCoord(0, 0));
 	/** 多目标/格子技能的完整接口（TargetUids 按技能 Target 类型使用）。 */
 	bool UseServantSkillMulti(int32 Seat, int32 SkillIndex, const TArray<int32>& TargetUids, FHexCoord TargetCoord);

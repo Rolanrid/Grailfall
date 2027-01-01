@@ -26,7 +26,7 @@ namespace
 }
 
 // =============================================================================
-// 对局引擎实现（v1）
+// 对局引擎实现（v2：技能/任务/特殊魔法/令咒强制 + P3 规则索敌）
 // 设计取舍：以规则细则 §1.4 的回合顺序为骨架；内容表/地图计划先接通，效果只实现一部分。
 // 详细的已实现/未实现清单见 Doc/对局引擎.md。
 // =============================================================================
@@ -2062,7 +2062,7 @@ namespace
 				}
 				break;
 			default:
-				// v1 未解释的事件效果：GainLoyaltyOrCharm 之外的复杂效果忽略并记日志。
+				// 事件解释器未覆盖的效果类型（内容表若新增）忽略并记日志。
 				if (Effect.Type != EHexEffectType::None)
 				{
 					M.Log(FString::Printf(TEXT("事件效果类型 %d 尚未实现，已忽略"), static_cast<int32>(Effect.Type)));
@@ -2353,6 +2353,14 @@ namespace
 		}
 
 		// 从者：实体→无主；灵体化→永久死亡。
+		for (FHexMatchServant& Unowned : M.UnownedServants)
+		{
+			if (Unowned.PreviousOwnerSeat == Seat)
+			{
+				Unowned.State.LastMasterCharmAtDeath = static_cast<float>(FMath::Clamp(P.Charm, 0, 100));
+				Unowned.PreviousOwnerSeat = 0;
+			}
+		}
 		if (P.bHasServant)
 		{
 			if (P.Servant.State.bInSpiritForm)
@@ -2366,6 +2374,7 @@ namespace
 				FHexMatchServant Unowned = P.Servant;
 				HexServantCore::ApplyMasterDeath(Unowned.State, static_cast<float>(P.Charm), MakeServantRules(M.Rules));
 				Unowned.UnownedSinceRound = M.Round;
+				Unowned.PreviousOwnerSeat = 0;
 				M.UnownedServants.Add(Unowned);
 				M.Log(FString::Printf(TEXT("座位%d 的从者%s 变为无主（忠诚×0.6）"), Seat, *P.Servant.DefId.ToString()));
 			}
@@ -3203,7 +3212,7 @@ namespace
 			}
 		}
 
-		// 3) 回合末效果：冷却 -1、无主计时、任务进度（TODO）。
+		// 3) 回合末效果：冷却 -1、无主计时、EscortRounds 任务进度。
 		for (FHexMatchPlayer& P : M.Players)
 		{
 			if (P.bHasServant)
@@ -4745,8 +4754,15 @@ bool FHexMatch::SeizeServant(int32 Seat, int32 TargetServantUid)
 	BuildCharmMap(*this, CharmByPlayer);
 	TArray<FHexAlliance> AllianceArray;
 	BuildAllianceArray(*this, AllianceArray);
+	float DefenderCharm = TargetCopy.State.LastMasterCharmAtDeath;
+	if (!TargetOwner && TargetCopy.PreviousOwnerSeat >= 1 && Players.IsValidIndex(TargetCopy.PreviousOwnerSeat - 1)
+		&& !Players[TargetCopy.PreviousOwnerSeat - 1].bEliminated)
+	{
+		// 4.6 第②种：原主仍存活时取原主当前魅力（不计联盟）。
+		DefenderCharm = static_cast<float>(Players[TargetCopy.PreviousOwnerSeat - 1].Charm);
+	}
 	const FHexSeizureEvaluation Eval = HexServantCore::EvaluateSeizure(
-		Seat, TargetOwnerSeat, TargetCopy.State.Loyalty, TargetCopy.State.LastMasterCharmAtDeath,
+		Seat, TargetOwnerSeat, TargetCopy.State.Loyalty, DefenderCharm,
 		CharmByPlayer, AllianceArray, FHexSeizureRules());
 	const bool bSuccess = HexServantCore::RollSeizure(Eval, MatchRng);
 
@@ -4777,6 +4793,7 @@ bool FHexMatch::SeizeServant(int32 Seat, int32 TargetServantUid)
 			FHexMatchServant Unowned = P->Servant;
 			HexServantCore::ApplyMasterDeath(Unowned.State, static_cast<float>(P->Charm), MakeServantRules(Rules));
 			Unowned.UnownedSinceRound = Round;
+			Unowned.PreviousOwnerSeat = P->Seat;
 			UnownedServants.Add(Unowned);
 		}
 		P->bHasServant = false;
@@ -4798,6 +4815,7 @@ bool FHexMatch::SeizeServant(int32 Seat, int32 TargetServantUid)
 	NewServant.State.SpiritFormRoundsRemaining = 0;
 	NewServant.SpiritRecoverRound = INDEX_NONE;
 	NewServant.UnownedSinceRound = INDEX_NONE;
+	NewServant.PreviousOwnerSeat = 0;
 	P->Servant = NewServant;
 	P->bHasServant = true;
 	if (P->AssignedServantId.IsNone())
@@ -6408,7 +6426,6 @@ bool FHexMatch::CastSpell(int32 Seat, int32 BenchIndex, const TArray<int32>& Tar
 		return false;
 	}
 
-	const FName ItemId = Item->Id;
 	P->Bench.RemoveAt(BenchIndex);
 
 	FMatchEffectContext Ctx;
