@@ -143,8 +143,8 @@ namespace HexContentInternal
 
 			{
 				FHexQuestDef Q = MakeQuest(FName(TEXT("Quest_Saber_Kills")), TEXT("百战之剑"),
-					TEXT("本从者累计击败 8 个敌方弈子（常规/从者，不含御主、精英、无主）；奖励：最大生命 +60、攻击 +8，白银斩击系数 1.5→2.0。"),
-					EHexQuestTracker::KillsByServant, 8);
+					TEXT("本从者累计击败 6 个敌方弈子（常规/从者，不含御主、精英、无主）；奖励：最大生命 +60、攻击 +8，白银斩击系数 1.5→2.0。"),
+					EHexQuestTracker::KillsByServant, 6);
 				Q.Rewards.Add(MakeStatEffect(EHexStat::MaxHPFlat, EHexStatMode::AddFlat, EHexStatScope::ThisServant, 60.f));
 				Q.Rewards.Add(MakeStatEffect(EHexStat::AttackFlat, EHexStatMode::AddFlat, EHexStatScope::ThisServant, 8.f));
 				Q.Rewards.Add(MakeSkillModEffect(EHexSkillMod::DamageCoefSet, FName(TEXT("Skill_Saber_Strike")), 2.0f));
@@ -217,8 +217,8 @@ namespace HexContentInternal
 
 			{
 				FHexQuestDef Q = MakeQuest(FName(TEXT("Quest_Lancer_Move")), TEXT("一骑千里"),
-					TEXT("本从者累计 P1 格子移动 30 格（含疾驰提供的移动、技能位移；被强制位移不计）；奖励：移速 +0.2、P1 移动力 +1、视野 +1。"),
-					EHexQuestTracker::MovedCells, 30);
+					TEXT("本从者累计 P1 格子移动 24 格（含疾驰提供的移动、技能位移；被强制位移不计）；奖励：移速 +0.2、P1 移动力 +1、视野 +1。"),
+					EHexQuestTracker::MovedCells, 24);
 				Q.Rewards.Add(MakeStatEffect(EHexStat::MoveSpeedFlat, EHexStatMode::AddFlat, EHexStatScope::ThisServant, 0.2f));
 				Q.Rewards.Add(MakeStatEffect(EHexStat::P1MoveFlat, EHexStatMode::AddFlat, EHexStatScope::ThisServant, 1.f));
 				Q.Rewards.Add(MakeStatEffect(EHexStat::VisionFlat, EHexStatMode::AddFlat, EHexStatScope::ThisServant, 1.f));
@@ -277,23 +277,23 @@ namespace HexContentInternal
 			}
 			{
 				FHexSkillDef Sk = MakeSkill(FName(TEXT("Skill_Caster_Starfall")), TEXT("星辰坠落"),
-					TEXT("P2 主动：3 格内至多 2 个可见敌方单位各受当前攻击力×1.0（基础 24）；非御主且在三阶段存活的目标本回合 P3 攻击 −20%。"),
+					TEXT("P2 主动：3 格内至多 2 个可见敌方单位各受当前攻击力×0.9（基础 24×0.9=21.6）；非御主且在三阶段存活的目标本回合 P3 攻击 −15%。"),
 					EHexPhase::P2, false, 3, 3, EHexSkillTarget::EnemyUnits, true, true);
-				Sk.Effects.Add(MakeEffect(EHexEffectType::DamageMultipleAtk, 2, 0, 0, 1.0f, 0.20f));
+				Sk.Effects.Add(MakeEffect(EHexEffectType::DamageMultipleAtk, 2, 0, 0, 0.9f, 0.15f));
 				S.Skills.Add(Sk);
 			}
 			{
 				FHexSkillDef Sk = MakeSkill(FName(TEXT("Skill_Caster_StarWall")), TEXT("星之壁"),
-					TEXT("被动（P3）：三阶段开始时，若己方御主在 4 格内，御主获得 10 护盾直到回合结束。"),
-					EHexPhase::P3, true, 0, 4, EHexSkillTarget::Self, false, false);
-				Sk.Effects.Add(MakeEffect(EHexEffectType::PassiveShieldMasterAtP3, 4, 10));
+					TEXT("被动（P3）：三阶段开始时，若己方御主在 3 格内，御主获得 8 护盾直到回合结束。"),
+					EHexPhase::P3, true, 0, 3, EHexSkillTarget::Self, false, false);
+				Sk.Effects.Add(MakeEffect(EHexEffectType::PassiveShieldMasterAtP3, 3, 8));
 				S.Skills.Add(Sk);
 			}
 
 			{
 				FHexQuestDef Q = MakeQuest(FName(TEXT("Quest_Caster_Resources")), TEXT("拾遗"),
-					TEXT("己方（所属御主一方）累计触发 3 个资源格（普通/高级均计）；奖励：最大生命 +40、视野 +1，星图冷却 −1。"),
-					EHexQuestTracker::ResourcesTriggeredByOwner, 3);
+					TEXT("己方（所属御主一方）累计触发 5 个资源格（普通/高级均计）；奖励：最大生命 +40、视野 +1，星图冷却 −1。"),
+					EHexQuestTracker::ResourcesTriggeredByOwner, 5);
 				Q.Rewards.Add(MakeStatEffect(EHexStat::MaxHPFlat, EHexStatMode::AddFlat, EHexStatScope::ThisServant, 40.f));
 				Q.Rewards.Add(MakeStatEffect(EHexStat::VisionFlat, EHexStatMode::AddFlat, EHexStatScope::ThisServant, 1.f));
 				Q.Rewards.Add(MakeSkillModEffect(EHexSkillMod::CooldownAdd, FName(TEXT("Skill_Caster_StarChart")), 0.f, -1));
@@ -302,7 +302,7 @@ namespace HexContentInternal
 			}
 			{
 				FHexQuestDef Q = MakeQuest(FName(TEXT("Quest_Caster_Events")), TEXT("博识"),
-					TEXT("己方累计触发 4 个事件格；奖励：最大生命 +30，星之壁护盾 10→20、范围 4→5 格。"),
+					TEXT("己方累计触发 4 个事件格；奖励：最大生命 +30，星之壁护盾 8→20、范围 3→5 格。"),
 					EHexQuestTracker::EventsTriggeredByOwner, 4);
 				Q.Rewards.Add(MakeStatEffect(EHexStat::MaxHPFlat, EHexStatMode::AddFlat, EHexStatScope::ThisServant, 30.f));
 				Q.Rewards.Add(MakeSkillModEffect(EHexSkillMod::ShieldAmountSet, FName(TEXT("Skill_Caster_StarWall")), 0.f, 20));
