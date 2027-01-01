@@ -7389,7 +7389,8 @@ bool FHexMatch::BotTakeAction(int32 Seat)
 			{
 				FHexCoord Cell;
 				// 确定性轮换三个专属任务，避免全 bot 自动局永远只测 QuestIndex=0。
-				int32 QuestIndex = (Seat - 1 + Seed) % 3;
+				// 用 2*Seed 的相位，避免与 servant-rotate 的 (SeatIdx+i)%3 从者轮换共线（否则同一从者永远拿同一个任务）。
+				int32 QuestIndex = (Seat - 1 + 2 * Seed) % 3;
 				if (QuestIndex < 0)
 				{
 					QuestIndex += 3;
