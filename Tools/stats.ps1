@@ -475,6 +475,18 @@ function Test-IsNativeHexAutoRecord {
     return $true
 }
 
+function Test-IsFullNativeHexAutoRecord {
+    # 797ce4a 之后的 HexAutoGames 行：虽仍没写 schemaVersion，但已带完整 provenance/
+    # design/toggles/victory.round/players[].master，应作为完整行处理，不能算“精简格式”。
+    param($Game)
+    if (-not ($Game -is [System.Management.Automation.PSCustomObject])) { return $false }
+    if ($null -ne $Game.PSObject.Properties['schemaVersion']) { return $false }
+    foreach ($f in @('toggles', 'design', 'worktreeDirty', 'build', 'rulesVersion', 'commit', 'players', 'victory')) {
+        if ($null -eq $Game.PSObject.Properties[$f]) { return $false }
+    }
+    return $true
+}
+
 function ConvertTo-V1FromNative {
     param($Game)
     $legitTypes = @('only_master_left', 'grail_arrival', 'hard_round_cap')
@@ -996,6 +1008,7 @@ $counters = @{
     ExcludedDirty = 0
     DuplicateGameIds = 0
     NativeIncluded = 0
+    FullNativeIncluded = 0
     StuckIncluded = 0
 }
 
@@ -1014,6 +1027,7 @@ foreach ($file in $files) {
             continue
         }
         if (Test-IsNativeHexAutoRecord -Game $obj) {
+            $wasFullNative = Test-IsFullNativeHexAutoRecord -Game $obj
             try {
                 $obj = ConvertTo-V1FromNative -Game $obj
             } catch {
@@ -1023,6 +1037,7 @@ foreach ($file in $files) {
                 }
                 continue
             }
+            if ($wasFullNative) { $obj.sourceFormat = 'hexautogames-full' }
         }
         $check = Test-GameRecord -Game $obj
         if (-not $check.Valid) {
@@ -1046,6 +1061,9 @@ foreach ($file in $files) {
         $included += $obj
         if ($null -ne $obj.PSObject.Properties['sourceFormat'] -and [string]$obj.sourceFormat -eq 'native-hexautogames') {
             $counters.NativeIncluded++
+        }
+        if ($null -ne $obj.PSObject.Properties['sourceFormat'] -and [string]$obj.sourceFormat -eq 'hexautogames-full') {
+            $counters.FullNativeIncluded++
         }
         if ($obj.stuck -is [bool] -and $obj.stuck) { $counters.StuckIncluded++ }
     }
@@ -1154,6 +1172,7 @@ $meta = [pscustomobject][ordered]@{
     malformedRecords = $counters.Malformed
     duplicateGameIdsSkipped = $counters.DuplicateGameIds
     nativeCompactRecords = $counters.NativeIncluded
+    fullNativeRecords = $counters.FullNativeIncluded
     stuckGames = $counters.StuckIncluded
     modeFilter = $Mode
     includeInvalid = [bool]$IncludeInvalid

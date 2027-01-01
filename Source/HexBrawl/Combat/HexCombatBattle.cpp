@@ -985,16 +985,60 @@ namespace
 			if (Settings.bEndWhenOneSideRemains)
 			{
 				TSet<int32> SurvivingFactions;
+				TSet<int32> ActorFactions;
+				TSet<int32> ActorOwners;
 				for (int32 i = 0; i < Units.Num(); ++i)
 				{
 					if (States[i] == EHexCombatEndState::Alive && Units[i].HP > 0.f && !Frozen[i])
 					{
 						SurvivingFactions.Add(Units[i].FactionId);
+						if (Units[i].Kind != EHexCombatUnitKind::Master && !Units[i].bInSpiritForm)
+						{
+							ActorFactions.Add(Units[i].FactionId);
+							ActorOwners.Add(Units[i].OwnerPlayerId);
+						}
 					}
 				}
 				if (SurvivingFactions.Num() <= 1)
 				{
 					bEndEarly = true;
+				}
+				else if (ActorFactions.Num() == 0)
+				{
+					// 场上没有可行动的非御主单位（御主不普攻/不移动）。
+					bEndEarly = true;
+				}
+				else if (ActorFactions.Num() == 1)
+				{
+					// 只剩一方能行动：只有当别方还有“会被该方索敌”的存活御主时才继续。
+					// 暗棋御主（知悉位图为空）不可选中，不会再产生任何战斗，直接结束。
+					bool bHasTargetableEnemyMaster = false;
+					for (int32 i = 0; i < Units.Num(); ++i)
+					{
+						const FHexCombatUnit& Candidate = Units[i];
+						if (Candidate.Kind != EHexCombatUnitKind::Master || States[i] != EHexCombatEndState::Alive
+							|| Candidate.HP <= 0.f || Frozen[i] || Candidate.bHiddenFromEnemies
+							|| ActorFactions.Contains(Candidate.FactionId))
+						{
+							continue;
+						}
+						for (int32 Owner : ActorOwners)
+						{
+							const uint32 Bit = Owner >= 1
+								? (uint32(1) << static_cast<uint32>(FMath::Clamp(Owner - 1, 0, 30)))
+								: (uint32(1) << 31);
+							if ((Candidate.TargetableByMask & Bit) != 0)
+							{
+								bHasTargetableEnemyMaster = true;
+								break;
+							}
+						}
+						if (bHasTargetableEnemyMaster)
+						{
+							break;
+						}
+					}
+					bEndEarly = !bHasTargetableEnemyMaster;
 				}
 			}
 

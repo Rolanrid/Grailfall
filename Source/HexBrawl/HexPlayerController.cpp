@@ -343,7 +343,8 @@ void AHexPlayerController::HexAutoGamesInternal(int32 Count, int32 Seed, const F
 	FString All;
 	int32 ValidGames = 0;
 	const FName ServantRotation[3] = { FName(TEXT("Servant_Saber")), FName(TEXT("Servant_Lancer")), FName(TEXT("Servant_Caster")) };
-	const bool bServantRotate = Design.Equals(TEXT("servant-rotate"), ESearchCase::IgnoreCase) || Design.Equals(TEXT("seat-mirror"), ESearchCase::IgnoreCase);
+	const bool bServantRotate = Design.Equals(TEXT("servant-rotate"), ESearchCase::IgnoreCase);
+	const bool bSeatMirror = Design.Equals(TEXT("seat-mirror"), ESearchCase::IgnoreCase);
 
 	for (int32 i = 0; i < Count; ++i)
 	{
@@ -353,11 +354,17 @@ void AHexPlayerController::HexAutoGamesInternal(int32 Count, int32 Seed, const F
 		P.PlayerCount = 6;
 		if (bServantRotate)
 		{
+			// 每局三从者各两份，逐局轮换席位
 			P.FixedServantIds.SetNum(6);
 			for (int32 SeatIdx = 0; SeatIdx < 6; ++SeatIdx)
 			{
 				P.FixedServantIds[SeatIdx] = ServantRotation[(SeatIdx + i) % 3];
 			}
+		}
+		else if (bSeatMirror)
+		{
+			// 席位镜像：一局六席全用同一个从者，逐局轮换三名从者，用来隔离席位效应
+			P.FixedServantIds.Init(ServantRotation[i % 3], 6);
 		}
 		if (!M.StartMatch(P))
 		{

@@ -17,14 +17,16 @@
          首尾 seed 与 SeedBase..SeedBase+games-1 相符的文件，移到 -OutFile。
          找不到/行数不符 → 非 0 退出，保留原生文件供排查。
 
-    当前 HexAutoGames 的边界（2027-01-01 实测）：
-      - 只接受 Count 和 SeedBase，逐局种子 = SeedBase + i；
-      - 不接受 design / toggles / ruleOverrides，结果也不会写这些字段；
-      - 结果字段是原生精简格式（见 stats.ps1 的 ConvertTo-V1FromNative）。
+    当前 HexAutoGames 的边界（2027-01-01，797ce4a 之后）：
+      - HexAutoGames <Count> <Seed>：baseline；HexAutoGamesDesign <Count> <Seed> <Design>
+        支持 baseline / servant-rotate / seat-mirror，后两者按席位固定从者并逐局轮转；
+      - 结果已带 runId/design/toggles/commit/worktreeDirty/... 等完整 provenance；
+      - 仍不接受 toggles / ruleOverrides 覆盖，结果也不会写这些覆盖值；
+      - design=seat-mirror 在当前引擎里实际与 servant-rotate 使用同一从者轮转配法
+        （不是六席完全同配的镜像），runner 会警告，不能把它用于“席位镜像”结论。
     所以本 runner 会拒绝：
       - job 里非空的 togglesOverride / ruleOverrides（未实际生效）；
-      - 需要夹具注入的 design（seat-mirror / servant-rotate / servant-single /
-        master-rotate / toggle-*），因为当前入口做不到，标了就是错标；
+      - 不在 baseline / servant-rotate / seat-mirror 之内的 design；
       - job 种子不是连续的旧 job。
 
     测试时可用 -McpScript 指向假的 MCP 脚本；正常使用不要改。
@@ -99,10 +101,15 @@ if ($null -ne $job.togglesOverride -or $null -ne $job.ruleOverrides) {
     exit 2
 }
 $design = [string]$job.design
-$unsupportedDesigns = @('seat-mirror', 'servant-rotate', 'servant-single', 'master-rotate')
-if (($unsupportedDesigns -contains $design) -or ($design -like 'toggle-*')) {
-    Write-Output "ERROR: design='$design' 需要按席位注入从者/御主或开关；当前 HexAutoGames 做不到（bot 自由行动，结果也不写 design）。不能把这个 design 的标签写进统计。"
+$designLower = $design.ToLowerInvariant()
+$supportedDesigns = @('baseline', 'servant-rotate', 'seat-mirror')
+if ($supportedDesigns -notcontains $designLower) {
+    Write-Output "ERROR: design='$design' 不在当前入口支持列表（baseline / servant-rotate / seat-mirror）；未知 design 不能冒充夹具结果。"
     exit 2
+}
+$design = $designLower
+if ($designLower -eq 'seat-mirror') {
+    Write-Output 'WARNING: 当前 HexAutoGamesDesign 的 seat-mirror 实际使用与 servant-rotate 相同的逐席轮转配从者（每席固定不同从者），不是“六席完全一致”的席位镜像；这批数据不能用于席位镜像结论（见 Doc/测试计划.md §2.5/§0.1）。'
 }
 
 $projectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -172,7 +179,11 @@ if (-not $inPie) {
 }
 
 $startedAt = Get-Date
-$commandText = "HexAutoGames $games $seedBase"
+if ($designLower -eq 'baseline') {
+    $commandText = "HexAutoGames $games $seedBase"
+} else {
+    $commandText = "HexAutoGamesDesign $games $seedBase $design"
+}
 Write-Output ("PIE 已运行；console_command: {0}" -f $commandText)
 $commandSuccess = $false
 $commandError = $null
@@ -199,12 +210,14 @@ while ((Get-Date) -lt $deadline) {
         $lines = @(Get-Content -LiteralPath $cand.FullName -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
         if ($lines.Count -ne $games) { continue }
         $okSeeds = $false
+        $okDesign = $true
         try {
             $first = $lines[0] | ConvertFrom-Json
             $last = $lines[$lines.Count - 1] | ConvertFrom-Json
             if ([int64]$first.seed -eq $seedBase -and [int64]$last.seed -eq ($seedBase + $games - 1)) { $okSeeds = $true }
+            if ($null -ne $first.PSObject.Properties['design'] -and [string]$first.design -ne $designLower) { $okDesign = $false }
         } catch { }
-        if (-not $okSeeds) { continue }
+        if (-not ($okSeeds -and $okDesign)) { continue }
         $found = $cand
         break
     }
@@ -228,7 +241,7 @@ if ($found.FullName -eq $OutFile) {
     if (Test-Path -LiteralPath $OutFile) { Write-Output "ERROR: 目标已存在，拒绝覆盖: $OutFile"; exit 2 }
     Move-Item -LiteralPath $found.FullName -Destination $OutFile -Force
     Write-Output ("已生成 {0} 局结果: {1}" -f $games, $OutFile)
-    Write-Output ("原始结果文件 {0} 已移动到该路径；seed={1}..{2}；design 标签只留在 job 里（游戏原生格式不写 design/toggles/真实 commit）。" -f $found.Name, $seedBase, ($seedBase + $games - 1))
+    Write-Output ("原始结果文件 {0} 已移动到该路径；seed={1}..{2}；design={3}。" -f $found.Name, $seedBase, ($seedBase + $games - 1), $design)
 }
-Write-Output '下一步: 用 Tools\stats.ps1 读取结果；stats 会自动把原生精简格式归一化并给出字段缺失警告。'
+Write-Output '下一步: 用 Tools\stats.ps1 读取结果；完整原生行按完整 schema 校验，旧版精简行才会被归一化并给出字段缺失警告。'
 exit 0

@@ -3,12 +3,17 @@
     批量自动对局驱动：生成 job，并通过 EngineWire 调用游戏内 HexAutoGames。
 
 .DESCRIPTION
-    HexAutoGames <Count> <Seed> 已在 PIE 中上线（2027-01-01 实测）：
+    HexAutoGames <Count> <Seed> / HexAutoGamesDesign <Count> <Seed> <Design> 已在 PIE 中上线
+    （2027-01-01 实测；797ce4a 之后带完整 provenance）：
       * 6 个 bot 各开一局 FHexMatch，种子依次为 Seed..Seed+Count-1；
-      * 每局一行 JSONL 写到 TestData\results_<时间戳>.jsonl（游戏自己挑文件名）；
-      * 结果是“原生精简格式”（缺少 schemaVersion/build/worktreeDirty/rulesVersion/
-        design/toggles/victory.round/players[].master 等）；stats.ps1 会自动归一
-        并给出字段缺失警告。
+      * 每局一行 JSONL 写到 TestData\results_<stamp>-<pid>.jsonl（游戏自己挑文件名）；
+      * 新行带 runId/gameId/commit/worktreeDirty/build/rulesVersion/design/34 项 toggles/
+        ruleOverrides/rounds/victory{type,winnerSeat,round}/players[].master 等完整字段，
+        仍不写 schemaVersion；stats.ps1 会把这种“完整原生行”当完整行，只补 schemaVersion=1
+        并按完整 schema 校验。旧版精简行仍会被兼容并警告。
+      * Design 支持 baseline / servant-rotate / seat-mirror；后两者走 HexAutoGamesDesign，
+        按席位固定从者并逐局轮转。注意当前 seat-mirror 与 servant-rotate 使用同一套
+        从者轮转配法，不是“六席完全一致”的镜像（runner 会警告，见测试计划）。
 
     本脚本先生成 job（TestData\runs\run_*.json），再调用 runner
     （默认 Tools\autoplay_runner.ps1；可用 -RunnerScript 替换）：
@@ -16,13 +21,14 @@
         Tools\autoplay_runner.ps1 -JobPath <job.json> -OutFile <results.jsonl>
 
     默认 runner 只做三件事：只读查 PIE → 未运行才 control_editor.play →
-    console_command "HexAutoGames <Count> <SeedBase>"；然后把游戏刚写的
+    console_command "HexAutoGames <Count> <SeedBase>"（fixture design 则
+    "HexAutoGamesDesign <Count> <SeedBase> <Design>"）；然后把游戏刚写的
     results_*.jsonl 找到并移动到 -OutFile。它**不会** stop/close 编辑器或 PIE，
     跑完 PIE 保持原样（如果原本没开，会被打开）。
 
     **UE 锁：** 只有持有 UE 锁（或 lead 同意）时才可执行非 -DryRun 的运行。
-    当前 HexAutoGames 只接受 Count/Seed，不接受 design/toggles/ruleOverrides；
-    runner 会拒绝这些未生效的覆盖以及需要夹具注入的 design。
+    当前入口仍不接受 toggles/ruleOverrides 覆盖；runner 会拒绝这些未生效的覆盖，
+    以及 baseline/servant-rotate/seat-mirror 之外的 design。
     -DryRun 只生成 job，不接触 UE。
 
 .PARAMETER Games
@@ -33,8 +39,9 @@
     使用 int32，所以要求 BaseSeed+Games-1 ≤ 2147483647）。
 
 .PARAMETER Design
-    夹具名，例如 baseline / seat-mirror / servant-rotate / toggle-off-airdrop。
-    同一批只写一种 design；不要跨夹具合并统计。
+    当前入口支持的 design：baseline / servant-rotate / seat-mirror。同一批只写一种；
+    runner 会把后两者作为第三参数传给 HexAutoGamesDesign。注意当前实现里
+    seat-mirror 与 servant-rotate 的从者配法相同，不能当作真正的席位镜像。
 
 .PARAMETER OutFile
     结果 JSONL。相对路径以项目根为准；必须位于 TestData 下；默认
@@ -188,7 +195,7 @@ $job = [pscustomobject][ordered]@{
         branch = $branch
         worktreeDirty = [bool]$worktreeDirty
     }
-    notes = '当前 HexAutoGames 只接受 Count/Seed；togglesOverride/ruleOverrides 仅作未来接口意图，默认 runner 会拒绝非空值。'
+    notes = '当前 HexAutoGames/HexAutoGamesDesign 支持 baseline/servant-rotate/seat-mirror；togglesOverride/ruleOverrides 仅作未来接口意图，默认 runner 会拒绝非空值。'
 }
 Write-Utf8NoBom -FileName $jobPath -Text ($job | ConvertTo-Json -Depth 10)
 
@@ -196,7 +203,7 @@ Write-Output ('已生成 job: {0}' -f $jobPath)
 Write-Output ('design={0}; games={1}; seeds=[{2} .. {3}] (连续); out={4}' -f $Design, $Games, $seeds[0], $seeds[$seeds.Count - 1], $OutFile)
 Write-Output ('来源: commit={0}; branch={1}; worktreeDirty={2}' -f $commit, $branch, $worktreeDirty)
 if (-not $TogglesFile) {
-    Write-Output '提示: 未给 -TogglesFile；job.togglesOverride=null。当前 HexAutoGames 只按默认规则跑，原生结果不会写生效 toggles（stats 会给出原生格式警告）。'
+    Write-Output '提示: 未给 -TogglesFile；job.togglesOverride=null。当前入口只按默认规则跑；结果会把实际生效的 34 项 toggles 写出来。'
 }
 
 if ($DryRun) {

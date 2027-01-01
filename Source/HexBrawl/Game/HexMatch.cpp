@@ -10,6 +10,19 @@ namespace
 	bool SimulateCombatForRound(FHexMatch& M);
 	/** 把已模拟的三阶段结果写回对局状态（只写一次）。 */
 	void ApplyCombatResultNow(FHexMatch& M);
+
+	/** 内容效果的目标引用（CommandSpellForce 在解释器定义之前就要用它校验优先目标）。 */
+	struct FEffectTargetRef
+	{
+		EHexMatchEntityKind Kind = EHexMatchEntityKind::None;
+		int32 Uid = INDEX_NONE;
+		int32 OwnerSeat = 0;
+		FHexCoord Coord;
+		float HP = 0.f;
+		bool bSpirit = false;
+	};
+	bool IsEffectTargetAllowed(const FHexMatch& M, int32 SourceSeat, int32 TargetUid, bool bAllowSpirit,
+		FEffectTargetRef& OutTarget);
 }
 
 // =============================================================================
@@ -2629,6 +2642,29 @@ namespace
 				continue;
 			}
 			FHexMatchPlayer& ActorPlayer = M.Players[ActorOwner - 1];
+			{
+				float OnKillMagic = 0.f;
+				if (ActorResult->Kind == EHexCombatUnitKind::Regular)
+				{
+					for (const FHexMatchUnit& Unit : ActorPlayer.Units)
+					{
+						if (Unit.Uid == ActorResult->UnitId)
+						{
+							OnKillMagic = Unit.OnKillGainMagic;
+							break;
+						}
+					}
+				}
+				else if (ActorResult->Kind == EHexCombatUnitKind::Servant && ActorPlayer.bHasServant
+					&& ActorPlayer.Servant.Uid == ActorResult->UnitId)
+				{
+					OnKillMagic = ActorPlayer.Servant.OnKillGainMagic;
+				}
+				if (OnKillMagic > 0.f)
+				{
+					ActorPlayer.Mana += FMath::RoundToInt(OnKillMagic);
+				}
+			}
 			const int32 EliteIndex = FindEliteIndexByUid(M, Event.TargetUnitId);
 			if (EliteIndex != INDEX_NONE)
 			{
@@ -4895,16 +4931,6 @@ namespace
 	// 内容效果解释器（v2）：主动技能 / 特殊魔法 / 从者任务奖励 / 被动
 	// =====================================================================
 
-	struct FEffectTargetRef
-	{
-		EHexMatchEntityKind Kind = EHexMatchEntityKind::None;
-		int32 Uid = INDEX_NONE;
-		int32 OwnerSeat = 0;
-		FHexCoord Coord;
-		float HP = 0.f;
-		bool bSpirit = false;
-	};
-
 	bool ResolveEffectTarget(const FHexMatch& M, int32 Uid, FEffectTargetRef& Out)
 	{
 		for (int32 Seat = 1; Seat <= M.PlayerCount; ++Seat)
@@ -4941,7 +4967,7 @@ namespace
 			}
 			if (P.bHasServant && P.Servant.Uid == Uid)
 			{
-				if (P.Servant.State.bPermanentlyDead || P.Servant.State.HP <= 0.f)
+				if (P.Servant.State.bPermanentlyDead || (P.Servant.State.HP <= 0.f && !P.Servant.State.bInSpiritForm))
 				{
 					return false;
 				}
@@ -5227,6 +5253,7 @@ namespace
 
 		FHexMatchPlayer& Source = M.Players[Ctx.OwnerSeat - 1];
 		float ActualHP = 0.f;
+		bool bDefeatedTarget = false;
 		++Ctx.Hits;
 
 		if (Target.Kind == EHexMatchEntityKind::Regular)
@@ -5251,6 +5278,7 @@ namespace
 				Source.Mana += 1;
 				GainExp(M, Ctx.OwnerSeat, 1);
 				++Ctx.Kills;
+				bDefeatedTarget = true;
 				M.Log(FString::Printf(TEXT("座位%d 的效果击败座位%d 的常规弈子：+1魔力 +1经验"), Ctx.OwnerSeat, TargetOwner));
 			}
 		}
@@ -5284,6 +5312,7 @@ namespace
 			if (bNowSpirit)
 			{
 				++Ctx.Kills;
+				bDefeatedTarget = true;
 				Source.Mana += 3;
 				GainExp(M, Ctx.OwnerSeat, 3);
 				AddCharm(Source, 2);
@@ -5292,6 +5321,7 @@ namespace
 			else if (bNowPermanent || !Owner->bHasServant)
 			{
 				++Ctx.Kills;
+				bDefeatedTarget = true;
 				GainExp(M, Ctx.OwnerSeat, 2);
 				M.Log(FString::Printf(TEXT("座位%d 的效果永久击杀敌方从者：+2经验"), Ctx.OwnerSeat));
 			}
@@ -5313,6 +5343,7 @@ namespace
 			if (Owner->MasterHP <= 0.f)
 			{
 				EliminateMaster(M, Target.OwnerSeat, Ctx.OwnerSeat, false);
+				bDefeatedTarget = true;
 			}
 		}
 		else if (Target.Kind == EHexMatchEntityKind::Elite)
@@ -5327,6 +5358,7 @@ namespace
 			if (E->HP <= 0.f)
 			{
 				E->bAlive = false;
+				bDefeatedTarget = true;
 				Source.Mana += E->RewardMagic;
 				GainExp(M, Ctx.OwnerSeat, E->RewardExp);
 				M.Log(FString::Printf(TEXT("座位%d 的效果击败精英 %s：+%d魔力 +%d经验"),
@@ -5335,6 +5367,10 @@ namespace
 		}
 
 		Ctx.ActualDamage += ActualHP;
+		if (bDefeatedTarget && Ctx.SourceServant && Ctx.SourceServant->OnKillGainMagic > 0.f)
+		{
+			Source.Mana += FMath::RoundToInt(Ctx.SourceServant->OnKillGainMagic);
+		}
 		return ActualHP;
 	}
 
@@ -5878,7 +5914,7 @@ namespace
 		return Reduction;
 	}
 
-	int32 GetEffectiveSkillCooldown(const FHexMatch& M, const FHexMatchPlayer& P, const FHexMatchServant& S, const FHexSkillDef& Skill, int32 SkillIndex)
+	int32 GetEffectiveSkillCooldown(const FHexMatchPlayer& P, const FHexMatchServant& S, const FHexSkillDef& Skill, int32 SkillIndex)
 	{
 		if (Skill.Cooldown <= 0)
 		{
@@ -6252,7 +6288,7 @@ bool FHexMatch::UseServantSkillMulti(int32 Seat, int32 SkillIndex, const TArray<
 		return false;
 	}
 
-	P->Servant.SkillCooldown[SkillIndex] = GetEffectiveSkillCooldown(*this, *P, P->Servant, Skill, SkillIndex);
+	P->Servant.SkillCooldown[SkillIndex] = GetEffectiveSkillCooldown(*P, P->Servant, Skill, SkillIndex);
 
 	FMatchEffectContext Ctx;
 	Ctx.OwnerSeat = Seat;
