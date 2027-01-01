@@ -5,7 +5,7 @@
 // 纯数据；效果由 lead 的结算代码解释（EHexEffectType）。
 // =============================================================================
 
-namespace
+namespace HexContentInternal
 {
 	// ------------------------------------------------------------------ helpers
 
@@ -1339,7 +1339,7 @@ namespace
 		return Out;
 	}
 
-} // namespace
+} // namespace HexContentInternal
 
 namespace HexContent
 {
@@ -1347,7 +1347,7 @@ namespace HexContent
 
 	const TArray<FHexServantDef>& GetAllServants()
 	{
-		static const TArray<FHexServantDef> Data = BuildServants();
+		static const TArray<FHexServantDef> Data = HexContentInternal::BuildServants();
 		return Data;
 	}
 
@@ -1367,7 +1367,7 @@ namespace HexContent
 
 	const TArray<FHexUnitDef>& GetAllUnits()
 	{
-		static const TArray<FHexUnitDef> Data = BuildUnits();
+		static const TArray<FHexUnitDef> Data = HexContentInternal::BuildUnits();
 		return Data;
 	}
 
@@ -1410,7 +1410,7 @@ namespace HexContent
 
 	const TArray<FHexShopItemDef>& GetAllShopItems()
 	{
-		static const TArray<FHexShopItemDef> Data = BuildShopItems();
+		static const TArray<FHexShopItemDef> Data = HexContentInternal::BuildShopItems();
 		return Data;
 	}
 
@@ -1435,7 +1435,7 @@ namespace HexContent
 
 	const TArray<FHexEventDef>& GetAllEvents()
 	{
-		static const TArray<FHexEventDef> Data = BuildEvents();
+		static const TArray<FHexEventDef> Data = HexContentInternal::BuildEvents();
 		return Data;
 	}
 
@@ -1455,7 +1455,7 @@ namespace HexContent
 
 	const TArray<FHexRegionDef>& GetAllRegions()
 	{
-		static const TArray<FHexRegionDef> Data = BuildRegions();
+		static const TArray<FHexRegionDef> Data = HexContentInternal::BuildRegions();
 		return Data;
 	}
 
@@ -1475,7 +1475,7 @@ namespace HexContent
 
 	const TArray<FHexAirdropDef>& GetAllAirdrops()
 	{
-		static const TArray<FHexAirdropDef> Data = BuildAirdrops();
+		static const TArray<FHexAirdropDef> Data = HexContentInternal::BuildAirdrops();
 		return Data;
 	}
 
@@ -1495,7 +1495,7 @@ namespace HexContent
 
 	const TArray<FHexEliteDef>& GetAllElites()
 	{
-		static const TArray<FHexEliteDef> Data = BuildElites();
+		static const TArray<FHexEliteDef> Data = HexContentInternal::BuildElites();
 		return Data;
 	}
 
@@ -1515,7 +1515,7 @@ namespace HexContent
 
 	const TArray<FHexMasterLevelDef>& GetAllMasterLevels()
 	{
-		static const TArray<FHexMasterLevelDef> Data = BuildMasterLevels();
+		static const TArray<FHexMasterLevelDef> Data = HexContentInternal::BuildMasterLevels();
 		return Data;
 	}
 
@@ -1535,7 +1535,7 @@ namespace HexContent
 
 	const TArray<FHexShopProbRow>& GetAllShopProbRows()
 	{
-		static const TArray<FHexShopProbRow> Data = BuildShopProbRows();
+		static const TArray<FHexShopProbRow> Data = HexContentInternal::BuildShopProbRows();
 		return Data;
 	}
 
@@ -1555,7 +1555,7 @@ namespace HexContent
 
 	const TArray<FHexDestructionRoundDef>& GetAllDestructionRounds()
 	{
-		static const TArray<FHexDestructionRoundDef> Data = BuildDestructionRounds();
+		static const TArray<FHexDestructionRoundDef> Data = HexContentInternal::BuildDestructionRounds();
 		return Data;
 	}
 
