@@ -412,8 +412,10 @@ struct FHexShopProbRow
 struct FHexDestructionRoundDef
 {
 	int32 Round = 0;
-	int32 BaseCellsPerRegion = 0;
-	int32 PressureCellsPerRegion = 0;
+	/** 本回合每个区域要毁的格数；索引 = 区域 ID（0 市中心、1 商业街、2 校园、3 中央公园、4 港区、5 旧城区、6 地铁枢纽、7 圣杯区=0）。 */
+	int32 CellsByRegion[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+	/** 本回合所有非圣杯区合计要毁的格数（= CellsByRegion 前 7 项之和）。 */
+	int32 TotalCells = 0;
 };
 
 // ---------------------------------------------------------------------------

@@ -102,8 +102,12 @@ struct FHexRules
 	float SellItemRefundPercent = 50.f;
 	float SellUnitRefundPercent = 100.f;
 	int32 DetectionRadius = 1;
-	int32 DestroyedQuotaPercent = 40;
+	int32 DestroyedQuotaPercent = 90;        // 每区可毁 90%（R14 末剩 10%）
 	int32 DestructionStartRound = 4;
+	int32 DestructionEndRound = 14;          // R14 末达到每区剩 10%；R15 起无毁灭
+	bool bDestructionOuterToGrail = true;    // 从区域外边界向圣杯区推进
+	bool bDestructionRequireGrailConnectivity = true; // 所有未毁格连通到圣杯区
+	bool bDestructionKeepConnectedSkeleton = true;    // 每区保留 10% 连通骨架
 	int32 MaxAllianceSize = 6;
 	float DetectCharmMax = 100.f;
 	float DetectLoyaltyMax = 100.f;

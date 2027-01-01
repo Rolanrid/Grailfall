@@ -1303,39 +1303,40 @@ namespace HexContentInternal
 
 	// ------------------------------------------------------------------ destruction cadence
 
-	void AddDestructionRound(TArray<FHexDestructionRoundDef>& Out, int32 Round, int32 BaseCells, int32 PressureCells)
+	void AddDestructionRound(TArray<FHexDestructionRoundDef>& Out, int32 Round,
+		int32 City, int32 Shopping, int32 Campus, int32 Park, int32 Harbor, int32 OldTown, int32 Metro)
 	{
 		FHexDestructionRoundDef R;
 		R.Round = Round;
-		R.BaseCellsPerRegion = BaseCells;
-		R.PressureCellsPerRegion = PressureCells;
+		R.CellsByRegion[0] = City;
+		R.CellsByRegion[1] = Shopping;
+		R.CellsByRegion[2] = Campus;
+		R.CellsByRegion[3] = Park;
+		R.CellsByRegion[4] = Harbor;
+		R.CellsByRegion[5] = OldTown;
+		R.CellsByRegion[6] = Metro;
+		R.CellsByRegion[7] = 0; // 圣杯区永不毁灭
+		R.TotalCells = City + Shopping + Campus + Park + Harbor + OldTown + Metro;
 		Out.Add(R);
 	}
 
 	TArray<FHexDestructionRoundDef> BuildDestructionRounds()
 	{
+		// 20:40 修订：R1-R3 无毁灭（不建条目）；R4-R14 为逐区逐回合表；R15+ 无条目。
+		// 区域顺序：市中心、商业街、校园、中央公园、港区、旧城区、地铁枢纽。
+		// 合计：144/126/126/117/117/126/117 → 873；R14 末各非圣杯区恰好剩 10%。
 		TArray<FHexDestructionRoundDef> Out;
-		AddDestructionRound(Out, 4, 2, 0);
-		AddDestructionRound(Out, 6, 3, 0);
-		AddDestructionRound(Out, 8, 4, 0);
-		AddDestructionRound(Out, 10, 4, 0);
-		AddDestructionRound(Out, 12, 5, 0);
-		AddDestructionRound(Out, 14, 6, 0);
-		AddDestructionRound(Out, 16, 6, 0);
-		AddDestructionRound(Out, 17, 0, 1);
-		AddDestructionRound(Out, 18, 6, 0);
-		AddDestructionRound(Out, 19, 0, 1);
-		AddDestructionRound(Out, 20, 6, 0);
-		AddDestructionRound(Out, 21, 0, 1);
-		AddDestructionRound(Out, 22, 6, 0);
-		AddDestructionRound(Out, 23, 0, 1);
-		AddDestructionRound(Out, 24, 6, 0);
-		AddDestructionRound(Out, 25, 0, 1);
-		AddDestructionRound(Out, 26, 6, 0);
-		AddDestructionRound(Out, 27, 0, 1);
-		AddDestructionRound(Out, 28, 6, 0);
-		AddDestructionRound(Out, 29, 0, 1);
-		AddDestructionRound(Out, 30, 6, 0);
+		AddDestructionRound(Out, 4, 13, 11, 11, 10, 10, 11, 10);
+		AddDestructionRound(Out, 5, 13, 11, 11, 10, 10, 11, 10);
+		AddDestructionRound(Out, 6, 13, 11, 11, 10, 10, 11, 10);
+		AddDestructionRound(Out, 7, 13, 11, 11, 10, 10, 11, 10);
+		AddDestructionRound(Out, 8, 13, 11, 11, 11, 11, 11, 11);
+		AddDestructionRound(Out, 9, 13, 11, 11, 11, 11, 11, 11);
+		AddDestructionRound(Out, 10, 13, 12, 12, 11, 11, 12, 11);
+		AddDestructionRound(Out, 11, 13, 12, 12, 11, 11, 12, 11);
+		AddDestructionRound(Out, 12, 13, 12, 12, 11, 11, 12, 11);
+		AddDestructionRound(Out, 13, 13, 12, 12, 11, 11, 12, 11);
+		AddDestructionRound(Out, 14, 14, 12, 12, 11, 11, 12, 11);
 		return Out;
 	}
 
