@@ -3,31 +3,32 @@
 #include "HexUnit.h"
 #include "HexPlayerController.h"
 #include "HexHUD.h"
+#include "Map/HexMapView.h"
 
 #include "Engine/World.h"
-#include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshActor.h"
-#include "Components/StaticMeshComponent.h"
-#include "Materials/MaterialInterface.h"
-#include "Materials/MaterialInstanceDynamic.h"
-#include "Camera/CameraActor.h"
-#include "Camera/CameraComponent.h"
 #include "Engine/DirectionalLight.h"
 #include "Components/LightComponent.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
 
 AHexGameMode::AHexGameMode()
 {
-	PrimaryActorTick.bCanEverTick = false;
+	PrimaryActorTick.bCanEverTick = true;
 
 	PlayerControllerClass = AHexPlayerController::StaticClass();
 	HUDClass = AHexHUD::StaticClass();
-	DefaultPawnClass = nullptr; // 不用默认 Pawn；棋子由 GameMode 统一摆在棋盘角上
+	DefaultPawnClass = nullptr; // 不用默认 Pawn；棋子由 GameMode 统一摆
 }
 
 void AHexGameMode::StartPlay()
 {
 	Super::StartPlay();
 	BuildWorld();
+}
+
+void AHexGameMode::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
 }
 
 void AHexGameMode::BuildWorld()
@@ -38,62 +39,27 @@ void AHexGameMode::BuildWorld()
 		return;
 	}
 
-	// 1) 棋盘
+	// 坐标助手（不建旧的 91 格演示盘）
 	Grid = World->SpawnActor<AHexGrid>(AHexGrid::StaticClass(), FTransform::Identity);
-	if (Grid)
+
+	// 生成千格地图
+	FHexMapGenOptions Opts;
+	Opts.PlannedRounds = 30;
+	FHexMapGenerator Gen;
+	MapData = Gen.GenerateMap(GameSeed, Opts);
+
+	// 地图视图
+	MapView = World->SpawnActor<AHexMapView>(AHexMapView::StaticClass(), FTransform::Identity);
+	if (MapView)
 	{
-		Grid->BuildBoard(BoardRadius);
+		MapView->BuildFromMap(MapData);
 	}
 
-	// 2) 背景留黑，不放底板（空地图里底板受光会发灰，棋盘反而看不清）
+	// 灯光、相机、六枚棋子
 	SpawnLight();
-
-	// 3) 俯视相机
 	SpawnCamera();
-
-	// 4) 六个角上的六枚棋子
 	SpawnUnits();
-
 	RefreshHighlights();
-}
-
-void AHexGameMode::SpawnGround()
-{
-	UWorld* World = GetWorld();
-	if (!World)
-	{
-		return;
-	}
-
-	UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
-	if (!CubeMesh)
-	{
-		return;
-	}
-
-	AStaticMeshActor* Ground = World->SpawnActor<AStaticMeshActor>(
-		AStaticMeshActor::StaticClass(),
-		FTransform(FRotator::ZeroRotator, FVector(0.f, 0.f, -45.f)));
-
-	if (!Ground)
-	{
-		return;
-	}
-
-	UStaticMeshComponent* Comp = Ground->GetStaticMeshComponent();
-	Comp->SetMobility(EComponentMobility::Movable);
-	Comp->SetStaticMesh(CubeMesh);
-	Comp->SetWorldScale3D(FVector(30.f, 30.f, 0.5f));
-	Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-
-	if (UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
-	{
-		Comp->SetMaterial(0, BaseMat);
-	}
-	if (UMaterialInstanceDynamic* MID = Comp->CreateDynamicMaterialInstance(0))
-	{
-		MID->SetVectorParameterValue(FName(TEXT("Color")), FLinearColor(0.002f, 0.003f, 0.004f));
-	}
 }
 
 void AHexGameMode::SpawnLight()
@@ -106,7 +72,7 @@ void AHexGameMode::SpawnLight()
 
 	ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(
 		ADirectionalLight::StaticClass(),
-		FTransform(FRotator(-60.f, 30.f, 0.f), FVector(0.f, 0.f, 1200.f)));
+		FTransform(FRotator(-60.f, 30.f, 0.f), FVector(0.f, 0.f, 5200.f)));
 
 	if (Sun)
 	{
@@ -126,16 +92,30 @@ void AHexGameMode::SpawnCamera()
 		return;
 	}
 
+	// 根据地图包围盒定相机中心
+	FVector Min(FLT_MAX), Max(-FLT_MAX);
+	for (const FHexTile& T : MapData.Tiles)
+	{
+		const FVector W = AHexMapView::TileToWorld(T.Coord);
+		Min.X = FMath::Min(Min.X, W.X); Min.Y = FMath::Min(Min.Y, W.Y);
+		Max.X = FMath::Max(Max.X, W.X); Max.Y = FMath::Max(Max.Y, W.Y);
+	}
+	const FVector Center = (Min + Max) * 0.5f;
+	const float ExtentX = Max.X - Min.X;
+	const float ExtentY = Max.Y - Min.Y;
+	CameraCenter = FVector(Center.X, Center.Y, 2600.f);
+	CameraOrthoWidth = FMath::Clamp(FMath::Max(ExtentX, ExtentY) * 1.25f, 2600.f, 9000.f);
+
 	BoardCamera = World->SpawnActor<ACameraActor>(
 		ACameraActor::StaticClass(),
-		FTransform(FRotator(-90.f, 0.f, 0.f), FVector(0.f, 0.f, 2600.f)));
+		FTransform(FRotator(-90.f, 0.f, 0.f), CameraCenter));
 
 	if (BoardCamera)
 	{
 		if (UCameraComponent* Cam = BoardCamera->GetCameraComponent())
 		{
 			Cam->SetProjectionMode(ECameraProjectionMode::Orthographic);
-			Cam->SetOrthoWidth(2200.f);
+			Cam->SetOrthoWidth(CameraOrthoWidth);
 			Cam->bConstrainAspectRatio = false;
 		}
 
@@ -144,6 +124,31 @@ void AHexGameMode::SpawnCamera()
 			PC->SetViewTarget(BoardCamera);
 		}
 	}
+}
+
+void AHexGameMode::ApplyCamera()
+{
+	if (BoardCamera)
+	{
+		BoardCamera->SetActorLocation(CameraCenter);
+		if (UCameraComponent* Cam = BoardCamera->GetCameraComponent())
+		{
+			Cam->SetOrthoWidth(CameraOrthoWidth);
+		}
+	}
+}
+
+void AHexGameMode::PanCamera(float DX, float DY)
+{
+	CameraCenter.X = FMath::Clamp(CameraCenter.X + DX, -5000.f, 5000.f);
+	CameraCenter.Y = FMath::Clamp(CameraCenter.Y + DY, -5000.f, 5000.f);
+	ApplyCamera();
+}
+
+void AHexGameMode::ZoomCamera(float Delta)
+{
+	CameraOrthoWidth = FMath::Clamp(CameraOrthoWidth + Delta, 1200.f, 9000.f);
+	ApplyCamera();
 }
 
 void AHexGameMode::SpawnUnits()
@@ -159,24 +164,71 @@ void AHexGameMode::SpawnUnits()
 		TEXT("4号 · 红"), TEXT("5号 · 紫"), TEXT("6号 · 黄")
 	};
 
-	for (int32 i = 0; i < 6; ++i)
+	// 出生格：六个非圣杯区域的中心格
+	int32 Spawned = 0;
+	for (const FHexRegion& Region : MapData.Regions)
 	{
-		const FHexCoord Corner = HexCornerCoord(i, BoardRadius);
-		const FVector Loc = Grid->TileToWorld(Corner) + FVector(0.f, 0.f, 55.f);
+		if (Spawned >= 6)
+		{
+			break;
+		}
+		if (Region.Type == EHexRegionType::Grail)
+		{
+			continue;
+		}
+		const FHexCoord Corner = Region.Center;
+		if (!MapData.IsOnMap(Corner))
+		{
+			continue;
+		}
 
+		const FVector Loc = AHexMapView::TileToWorld(Corner) + FVector(0.f, 0.f, 55.f);
 		AHexUnit* Unit = World->SpawnActor<AHexUnit>(AHexUnit::StaticClass(), FTransform(Loc));
 		if (Unit)
 		{
-			Unit->InitUnit(Grid, Corner, HexPlayerColor(i), Labels[i]);
+			Unit->InitUnit(Grid, Corner, HexPlayerColor(Spawned), Labels[Spawned]);
 			Units.Add(Unit);
+			++Spawned;
 		}
 	}
+}
+
+FVector AHexGameMode::TileToWorld(const FHexCoord& C) const
+{
+	return AHexMapView::TileToWorld(C);
+}
+
+FHexCoord AHexGameMode::WorldToHex(const FVector& WorldPos) const
+{
+	const float HexRadius = 100.f;
+	const float S3 = FMath::Sqrt(3.f);
+	const float Qf = (S3 / 3.f * WorldPos.X - WorldPos.Y / 3.f) / HexRadius;
+	const float Rf = (2.f / 3.f * WorldPos.Y) / HexRadius;
+	const float Cf = -Qf - Rf;
+
+	int32 Q = FMath::RoundToInt(Qf);
+	int32 R = FMath::RoundToInt(Rf);
+	const int32 C = FMath::RoundToInt(Cf);
+
+	const float DQ = FMath::Abs(Q - Qf);
+	const float DR = FMath::Abs(R - Rf);
+	const float DC = FMath::Abs(C - Cf);
+
+	if (DQ > DR && DQ > DC)
+	{
+		Q = -R - C;
+	}
+	else if (DR > DC)
+	{
+		R = -Q - C;
+	}
+	return FHexCoord(Q, R);
 }
 
 bool AHexGameMode::FindPath(const FHexCoord& From, const FHexCoord& To, TArray<FHexCoord>& OutPath) const
 {
 	OutPath.Reset();
-	if (!Grid || From == To || !Grid->IsOnBoard(From) || !Grid->IsOnBoard(To))
+	if (From == To || !IsOnBoard(From) || !IsOnBoard(To))
 	{
 		return false;
 	}
@@ -196,7 +248,7 @@ bool AHexGameMode::FindPath(const FHexCoord& From, const FHexCoord& To, TArray<F
 		}
 
 		TArray<FHexCoord> Neighbors;
-		Grid->GetNeighbors(Cur, Neighbors);
+		MapData.GetNeighbors(Cur, Neighbors);
 		for (const FHexCoord& N : Neighbors)
 		{
 			if (CameFrom.Contains(N))
@@ -257,7 +309,7 @@ int32 AHexGameMode::FindUnitAt(const FHexCoord& C) const
 
 void AHexGameMode::HandleTileClick(const FHexCoord& Coord)
 {
-	if (!Grid || !Grid->IsOnBoard(Coord))
+	if (!IsOnBoard(Coord))
 	{
 		return;
 	}
@@ -307,17 +359,13 @@ void AHexGameMode::SelectUnit(int32 Index)
 	if (Units.IsValidIndex(Index) && Units[Index])
 	{
 		SelectedUnit = Index;
-		if (Units[SelectedUnit]->IsMoving())
-		{
-			// 行走中也允许换选（不影响它继续走完）
-		}
 		RefreshHighlights();
 	}
 }
 
 void AHexGameMode::StepSelected(int32 DQ, int32 DR)
 {
-	if (!Grid || !Units.IsValidIndex(SelectedUnit) || !Units[SelectedUnit])
+	if (!Units.IsValidIndex(SelectedUnit) || !Units[SelectedUnit])
 	{
 		return;
 	}
@@ -329,7 +377,7 @@ void AHexGameMode::StepSelected(int32 DQ, int32 DR)
 
 	const FHexCoord From = Unit->GetCoord();
 	const FHexCoord To(From.Q + DQ, From.R + DR);
-	if (!Grid->IsOnBoard(To))
+	if (!IsOnBoard(To))
 	{
 		return;
 	}
@@ -343,22 +391,23 @@ void AHexGameMode::StepSelected(int32 DQ, int32 DR)
 
 void AHexGameMode::RefreshHighlights()
 {
-	if (!Grid)
+	if (!MapView)
 	{
 		return;
 	}
 
-	int32 SelectedIndex = INDEX_NONE;
-	if (Units.IsValidIndex(SelectedUnit) && Units[SelectedUnit])
-	{
-		SelectedIndex = Grid->FindTileIndex(Units[SelectedUnit]->GetCoord());
-	}
-
-	int32 HoverIndex = INDEX_NONE;
 	if (bHasHover)
 	{
-		HoverIndex = Grid->FindTileIndex(HoverCoord);
+		MapView->SetCursorTile(HoverCoord, true);
+		return;
 	}
 
-	Grid->RefreshTileColors(HoverIndex, SelectedIndex);
+	if (Units.IsValidIndex(SelectedUnit) && Units[SelectedUnit])
+	{
+		MapView->SetCursorTile(Units[SelectedUnit]->GetCoord(), true);
+	}
+	else
+	{
+		MapView->ClearCursorTile();
+	}
 }

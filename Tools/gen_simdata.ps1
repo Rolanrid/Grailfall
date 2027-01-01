@@ -99,22 +99,26 @@ function Get-SimInt {
 }
 
 $toggles = [ordered]@{
-    bEnableAirdrop = $true
-    bEnableCellDestruction = $true
-    bEnableGrail = $true
+    bEnableFogOfWar = $true
+    bEnableTerrainHeight = $true
+    bEnableRegionBuff = $true
+    bEnableShop = $true
     bEnableEvents = $true
     bEnableResourceCells = $true
-    bEnableTerrainHeight = $true
-    bEnableFogOfWar = $true
+    bEnableCellDestruction = $true
+    bEnableAirdrop = $true
+    bEnableGrail = $true
     bEnableSeizure = $true
     bEnableMasterReveal = $true
-    bEnableShop = $true
     bEnableServantQuests = $true
     bEnableSpiritForm = $true
     bEnableCommandSpell = $true
-    bEnableRegionBuff = $true
     bEnableAlliance = $true
-    bEnableBotPlayers = $true
+    bEnableServantSummon = $true
+    bEnableAutoBattle = $true
+    bEnablePvE = $true
+    bEnablePvP = $true
+    bEnableBots = $true
 }
 
 $baseTime = [datetimeoffset]::Parse('2027-01-01T00:00:00+08:00', $Invariant)

@@ -492,15 +492,17 @@ function Get-RankPermutationTest {
         [int]$Seed
     )
     if ($Permutations -le 0 -or $Rows.Count -lt 2 -or $Games.Count -lt 1) {
-        return [pscustomobject]@{ P = $null; Observed = [double]::NaN; Permutations = 0; Seed = $Seed }
+        return [pscustomobject]@{ P = $null; CategoryP = $null; Observed = $null; Permutations = 0; Seed = $Seed }
     }
     $observed = 0.0
-    foreach ($row in $Rows) {
-        if ($null -ne $row.RankChi2 -and -not [double]::IsNaN([double]$row.RankChi2)) {
-            $observed += [double]$row.RankChi2
+    $kCount = $Rows.Count
+    $observedByCategory = New-Object 'double[]' $kCount
+    for ($i = 0; $i -lt $kCount; $i++) {
+        if ($null -ne $Rows[$i].RankChi2 -and -not [double]::IsNaN([double]$Rows[$i].RankChi2)) {
+            $observedByCategory[$i] = [double]$Rows[$i].RankChi2
+            $observed += $observedByCategory[$i]
         }
     }
-    $kCount = $Rows.Count
     $indexOf = @{}
     for ($i = 0; $i -lt $kCount; $i++) { $indexOf[[string]$Rows[$i].Key] = $i }
     $exposures = New-Object 'double[]' $kCount
@@ -521,6 +523,7 @@ function Get-RankPermutationTest {
 
     Set-HexLcgSeed $Seed
     $ge = 0
+    $categoryExceed = New-Object 'int[]' $kCount
     for ($b = 0; $b -lt $Permutations; $b++) {
         $counts = New-Object 'int[]' ($kCount * 6)
         foreach ($gd in $gameData) {
@@ -541,16 +544,24 @@ function Get-RankPermutationTest {
         for ($ki = 0; $ki -lt $kCount; $ki++) {
             $e = $exposures[$ki] / 6.0
             if ($e -le 0.0) { continue }
+            $ti = 0.0
             for ($ri = 0; $ri -lt 6; $ri++) {
                 $o = [double]$counts[$ki * 6 + $ri]
-                $t += ($o - $e) * ($o - $e) / $e
+                $ti += ($o - $e) * ($o - $e) / $e
             }
+            $t += $ti
+            if ($ti -ge ($observedByCategory[$ki] - 1.0e-9)) { $categoryExceed[$ki]++ }
         }
         if ($t -ge ($observed - 1.0e-9)) { $ge++ }
     }
     $p = ([double]($ge + 1)) / ([double]($Permutations + 1))
+    $categoryP = @()
+    for ($i = 0; $i -lt $kCount; $i++) {
+        $categoryP += (([double]($categoryExceed[$i] + 1)) / ([double]($Permutations + 1)))
+    }
     return [pscustomobject]@{
         P = $p
+        CategoryP = $categoryP
         Observed = $observed
         Permutations = $Permutations
         Seed = $Seed
@@ -644,6 +655,7 @@ function Get-DimensionAnalysis {
             RankChi2 = $rankChi2
             RankChi2Df = 5
             RankP = $rankP
+            RankPermutationP = $null
             RankChi2IsConservative = ($avgCopies -gt 1.0001)
         }
     }
@@ -652,10 +664,10 @@ function Get-DimensionAnalysis {
     $totalWins = 0
     foreach ($row in $rows) { $totalExposure += $row.Exposure; $totalWins += $row.Wins }
 
-    $winChi2 = [double]::NaN
-    $winP = [double]::NaN
+    $winChi2 = $null
+    $winP = $null
     $winDf = 0
-    $cramerV = [double]::NaN
+    $cramerV = $null
     if ($rows.Count -ge 2 -and $totalWins -gt 0 -and $totalExposure -gt 0) {
         $chi = 0.0
         foreach ($row in $rows) {
@@ -670,6 +682,11 @@ function Get-DimensionAnalysis {
 
     $script:PermDimension = $Dimension
     $perm = Get-RankPermutationTest -Games $Games -Rows $rows -Permutations $Permutations -Seed $PermutationSeed
+    if ($null -ne $perm.CategoryP) {
+        for ($i = 0; $i -lt $rows.Count; $i++) {
+            $rows[$i].RankPermutationP = $perm.CategoryP[$i]
+        }
+    }
 
     return [pscustomobject][ordered]@{
         Name = $Dimension
@@ -921,7 +938,7 @@ foreach ($d in $By) {
 foreach ($d in $By) {
     foreach ($row in $dims[$d].Categories) {
         if ($row.RankChi2IsConservative) {
-            $warnings.Add("维度 $d 的类别 '$($row.Key)' 每局份数 >1：同局名次不独立，排名 χ²(df=5) 仅作保守筛查；严格确认用 -Permutations 置换检验或单副本夹具。")
+            $warnings.Add("维度 $d 的类别 '$($row.Key)' 每局份数 >1：同局名次不独立，排名 χ²(df=5) 仅作保守筛查；严格确认用 -Permutations 的逐类别置换 p 或单副本夹具。")
             break
         }
     }
@@ -1026,6 +1043,7 @@ function New-MarkdownReport {
     [void]$sb.AppendLine('- 局数 = 至少包含一份该类别的对局数；份/局 = 席位数 / 局数。前四率目标 66.67%，平均排名目标 3.50（1 最好）。')
     [void]$sb.AppendLine('- 夺杯率 95% CI 为 Wilson 区间：每局内同一类别至多有一人夺杯，故按“局”为独立单位、先估每局该类夺杯概率再除以份/局；份/局固定时是正确聚类口径。')
     [void]$sb.AppendLine('- 排名 χ²(df=5) 的期望为“席位数 / 6”。每局 1 份（席位维度）时严格；每局 >1 份时同局名次受约束，该 χ² 保守（实际期望 <5），只作筛查，标 †。')
+    [void]$sb.AppendLine('- 若给了 `-Permutations`，表中的 p(置换) 是逐类别置换 p：每局内随机交换席位名次 B 次，统计量是该类别的排名 χ²，p=(超出次数+1)/(B+1)。它不依赖同局多份的独立性，也不依赖 χ² 分布；`-` 表示未做。')
     [void]$sb.AppendLine('- 类别间“夺杯检验”的期望按各类别席位数占比分配（∑期望 = 观测夺杯数），df=类别数−1；在每局每类份数固定、有效局且总夺杯数=局数时，等价于检验每类席位概率是否都是 1/6。')
     [void]$sb.AppendLine('')
 
@@ -1035,17 +1053,18 @@ function New-MarkdownReport {
         $dim = $Result.dimensions[$d]
         [void]$sb.AppendLine('## ' + $titles[$d])
         [void]$sb.AppendLine('')
-        [void]$sb.AppendLine('| 类别 | 局数 | 席位数 | 份/局 | 夺杯 | 夺杯率 | 95% CI | 前四率 | 平均排名 | 排名χ²(df=5) | p |')
-        [void]$sb.AppendLine('|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|')
+        [void]$sb.AppendLine('| 类别 | 局数 | 席位数 | 份/局 | 夺杯 | 夺杯率 | 95% CI | 前四率 | 平均排名 | 排名χ²(df=5) | p(χ²) | p(置换) |')
+        [void]$sb.AppendLine('|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|')
         foreach ($row in $dim.Categories) {
             $label = ([string]$row.Key).Replace('|', '\|')
             if ($row.Exposure -lt $m.minGames) { $label += ' *' }
             $chiText = (Format-Decimal $row.RankChi2 '0.000')
             if ($row.RankChi2IsConservative) { $chiText += ' †' }
-            [void]$sb.AppendLine(('| {0} | {1} | {2} | {3} | {4} | {5} | {6}, {7} | {8} | {9} | {10} | {11} |' -f `
+            $permPText = Format-PValue $row.RankPermutationP
+            [void]$sb.AppendLine(('| {0} | {1} | {2} | {3} | {4} | {5} | {6}, {7} | {8} | {9} | {10} | {11} | {12} |' -f `
                 $label, $row.GamesWith, $row.Exposure, (Format-Decimal $row.CopiesPerGame '0.00'), $row.Wins,
                 (Format-Pct $row.WinRate), (Format-Pct $row.CiLow), (Format-Pct $row.CiHigh),
-                (Format-Pct $row.Top4Rate), (Format-Decimal $row.MeanRank '0.000'), $chiText, (Format-PValue $row.RankP)))
+                (Format-Pct $row.Top4Rate), (Format-Decimal $row.MeanRank '0.000'), $chiText, (Format-PValue $row.RankP), $permPText))
         }
         [void]$sb.AppendLine('')
         if ($null -ne $dim.WinChi2 -and -not [double]::IsNaN([double]$dim.WinChi2)) {

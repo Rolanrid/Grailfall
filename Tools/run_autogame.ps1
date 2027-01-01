@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     批量自动对局驱动（骨架）：先把“这一批要对局什么”固化成 job.json。
 
@@ -7,7 +7,9 @@
     job 描述文件（TestData\runs\run_*.json），包含：每局种子、设计名、要覆盖的
     规则开关、输出路径、来源 commit / 工作区是否脏。本脚本本身不启动或关闭 UE。
 
-    等 lead 提供游戏内入口后，补一个 runner 脚本（约定见下），再把
+    lead 计划在 PlayerController 增加 HexSelftest [seed] 与 HexAutoGames [count] [seed]
+    （后者：6 个 bot 自动打 count 局，每局一行 JSONL 写到 TestData/results_*.jsonl）。
+    等这两个命令和输出字段定稿后，补一个 runner 脚本（约定见下），再把
     -RunnerScript 指向它即可：
 
         Tools\autoplay_runner.ps1 -JobPath <job.json> -OutFile <results.jsonl>
@@ -49,6 +51,8 @@
 
 .PARAMETER RunnerScript
     可选，未来接入的 runner（PowerShell 脚本）。给了才会真正调用游戏。
+    lead 计划中的入口是控制台命令 HexAutoGames [count] [seed]；runner 定稿后
+    应改为调用它（并把实际 seed / 全部生效开关 / 版本写进结果）。
     调用参数固定为 -JobPath / -OutFile；本原型没有超时/进度控制，
     等入口确定后再补（不要在 UE 被占用时调用）。
 
@@ -212,7 +216,7 @@ if ($DryRun) {
 
 if (-not $RunnerScript) {
     Write-Output '尚未接入游戏内自动对局入口：没有 -RunnerScript，本次没有运行任何对局。'
-    Write-Output '把入口封成 Tools\autoplay_runner.ps1 -JobPath <job> -OutFile <results> 后，再带 -RunnerScript 运行本脚本。'
+    Write-Output '等 lead 的 HexAutoGames [count] [seed] 定稿后，把入口封成 Tools\autoplay_runner.ps1 -JobPath <job> -OutFile <results>，再带 -RunnerScript 运行本脚本。'
     exit 4
 }
 

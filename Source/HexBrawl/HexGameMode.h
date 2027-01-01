@@ -3,15 +3,17 @@
 #include "CoreMinimal.h"
 #include "GameFramework/GameModeBase.h"
 #include "HexGrid.h"
+#include "Map/HexMapGen.h"
 #include "HexGameMode.generated.h"
 
 class AHexUnit;
 class ACameraActor;
+class AHexMapView;
 
 /**
  * 六角混战 · 原型 GameMode
- * 负责搭出：俯视正交相机、六边形棋盘、六个角上的六枚棋子。
- * 玩家点格子让选中的棋子走过去；输入在 AHexPlayerController 里。
+ * 千格地图（AHexMapView）+ 俯视正交相机 + 六个区域的六枚棋子。
+ * 玩家点格子让选中的棋子寻路走过去；输入在 AHexPlayerController 里。
  */
 UCLASS()
 class HEXBRAWL_API AHexGameMode : public AGameModeBase
@@ -22,41 +24,58 @@ public:
 	AHexGameMode();
 
 	virtual void StartPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
 
-	/** 玩家点了一个六角格：点棋子 → 选中；点空格 → 选中的棋子寻路过去 */
 	void HandleTileClick(const FHexCoord& Coord);
-
-	/** 鼠标悬停的格子（bValid=false 表示没悬停在棋盘上） */
 	void UpdateHover(bool bValid, const FHexCoord& Coord);
-
 	void SelectUnit(int32 Index);
-
-	/** 键盘单步：把选中的棋子往相邻格走一格 */
 	void StepSelected(int32 DQ, int32 DR);
 
 	int32 GetSelectedUnit() const { return SelectedUnit; }
 	const TArray<TObjectPtr<AHexUnit>>& GetUnits() const { return Units; }
 	AHexGrid* GetGrid() const { return Grid; }
+	const FHexMapGenResult& GetMap() const { return MapData; }
+	AHexMapView* GetMapView() const { return MapView; }
+
+	// 地图查询（PlayerController / HUD 用）
+	bool IsOnBoard(const FHexCoord& C) const { return MapData.IsOnMap(C); }
+	FVector TileToWorld(const FHexCoord& C) const;
+	FHexCoord WorldToHex(const FVector& WorldPos) const;
+	void GetNeighbors(const FHexCoord& C, TArray<FHexCoord>& OutNeighbors) const { MapData.GetNeighbors(C, OutNeighbors); }
+
+	bool HasHover() const { return bHasHover; }
+	const FHexCoord& GetHoverCoord() const { return HoverCoord; }
+
+	// 相机
+	void PanCamera(float DX, float DY);
+	void ZoomCamera(float Delta);
+	float GetCameraOrtho() const { return CameraOrthoWidth; }
+
+	static constexpr int32 GameSeed = 20260101;
 
 private:
 	void BuildWorld();
-	void SpawnGround();
 	void SpawnLight();
 	void SpawnCamera();
 	void SpawnUnits();
 	void RefreshHighlights();
+	void ApplyCamera();
 
 	bool FindPath(const FHexCoord& From, const FHexCoord& To, TArray<FHexCoord>& OutPath) const;
 	bool IsOccupied(const FHexCoord& C) const;
 	int32 FindUnitAt(const FHexCoord& C) const;
 
-	UPROPERTY() TObjectPtr<AHexGrid> Grid;
+	UPROPERTY() TObjectPtr<AHexGrid> Grid;        // 只作 TileToWorld 助手，不建演示盘
+	UPROPERTY() TObjectPtr<AHexMapView> MapView;  // 千格地图视图
 	UPROPERTY() TArray<TObjectPtr<AHexUnit>> Units;
 	UPROPERTY() TObjectPtr<ACameraActor> BoardCamera;
+
+	FHexMapGenResult MapData;
 
 	int32 SelectedUnit = 0;
 	bool bHasHover = false;
 	FHexCoord HoverCoord;
 
-	static constexpr int32 BoardRadius = 5;
+	float CameraOrthoWidth = 7600.f;
+	FVector CameraCenter = FVector(0.f, 0.f, 2600.f);
 };

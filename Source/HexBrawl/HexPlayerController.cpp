@@ -66,11 +66,10 @@ void AHexPlayerController::PlayerTick(float DeltaTime)
 	Super::PlayerTick(DeltaTime);
 
 	AHexGameMode* GM = GetHexGameMode();
-	if (!GM || !GM->GetGrid())
+	if (!GM)
 	{
 		return;
 	}
-	AHexGrid* Grid = GM->GetGrid();
 
 	FVector GroundPoint;
 	const bool bOnPlane = CursorToGround(GroundPoint);
@@ -78,8 +77,8 @@ void AHexPlayerController::PlayerTick(float DeltaTime)
 	// 悬停高亮
 	if (bOnPlane)
 	{
-		const FHexCoord HoverCoord = Grid->WorldToHex(GroundPoint);
-		if (Grid->IsOnBoard(HoverCoord))
+		const FHexCoord HoverCoord = GM->WorldToHex(GroundPoint);
+		if (GM->IsOnBoard(HoverCoord))
 		{
 			GM->UpdateHover(true, HoverCoord);
 		}
@@ -96,10 +95,44 @@ void AHexPlayerController::PlayerTick(float DeltaTime)
 	// 左键点格子
 	if (WasInputKeyJustPressed(EKeys::LeftMouseButton) && bOnPlane)
 	{
-		const FHexCoord ClickCoord = Grid->WorldToHex(GroundPoint);
-		if (Grid->IsOnBoard(ClickCoord))
+		const FHexCoord ClickCoord = GM->WorldToHex(GroundPoint);
+		if (GM->IsOnBoard(ClickCoord))
 		{
 			GM->HandleTileClick(ClickCoord);
+		}
+	}
+
+	// 鼠标滚轮缩放
+	if (WasInputKeyJustPressed(EKeys::MouseScrollUp))
+	{
+		GM->ZoomCamera(-450.f);
+	}
+	if (WasInputKeyJustPressed(EKeys::MouseScrollDown))
+	{
+		GM->ZoomCamera(450.f);
+	}
+
+	// 鼠标移到屏幕边缘：平移镜头（和 RTS / MOBA 一样）
+	{
+		int32 ViewW = 0;
+		int32 ViewH = 0;
+		GetViewportSize(ViewW, ViewH);
+		float MX = 0.f;
+		float MY = 0.f;
+		if (ViewW > 0 && ViewH > 0 && GetMousePosition(MX, MY))
+		{
+			const float Edge = 14.f;
+			const float Speed = GM->GetCameraOrtho() * 0.9f * DeltaTime;
+			float PanX = 0.f; // 屏幕上是上/下（世界 +X / -X）
+			float PanY = 0.f; // 屏幕上是右/左（世界 +Y / -Y）
+			if (MX <= Edge)      { PanY -= Speed; }
+			if (MX >= ViewW - Edge) { PanY += Speed; }
+			if (MY <= Edge)      { PanX += Speed; }
+			if (MY >= ViewH - Edge) { PanX -= Speed; }
+			if (PanX != 0.f || PanY != 0.f)
+			{
+				GM->PanCamera(PanX, PanY);
+			}
 		}
 	}
 
