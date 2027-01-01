@@ -460,7 +460,7 @@ struct FHexMatch
 	int32 Round = 0;
 	EHexMatchPhase Phase = EHexMatchPhase::Lobby;
 	float RemainingSeconds = 0.f;
-	/** 外部暂停（UI/GameMode 可置 true）：Tick/AutoPlayStep/BotTakeAction 都停手等待，不推进阶段。 */
+	/** 外部暂停（UI/GameMode 可置 true）：Tick/AutoPlayStep/BotTakeAction/AdvancePhase 都停手等待，不推进阶段。 */
 	bool bPaused = false;
 	int32 Seed = 0;
 	FHexRules Rules;
@@ -512,6 +512,9 @@ struct FHexMatch
 
 	// ===================================================================== 查询
 	bool IsGameOver() const { return Phase == EHexMatchPhase::GameOver; }
+	/** 暂停/继续（等价于直接写 bPaused）。暂停时 Tick/AutoPlayStep/BotTakeAction/AdvancePhase 等待。 */
+	void SetPaused(bool bInPaused) { bPaused = bInPaused; }
+	bool IsPaused() const { return bPaused; }
 	FHexMatchPlayer* GetPlayer(int32 Seat);
 	const FHexMatchPlayer* GetPlayer(int32 Seat) const;
 	bool IsPlayerAlive(int32 Seat) const;

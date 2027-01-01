@@ -749,6 +749,16 @@ namespace
 			{
 				continue;
 			}
+			if (Units[i].Kind == EHexCombatUnitKind::Master)
+			{
+				const uint32 Bit = Self.OwnerPlayerId >= 1
+					? (uint32(1) << static_cast<uint32>(FMath::Clamp(Self.OwnerPlayerId - 1, 0, 30)))
+					: (uint32(1) << 31);
+				if ((Units[i].TargetableByMask & Bit) == 0)
+				{
+					continue;
+				}
+			}
 			const double Distance = FVector2D::Distance(Self.Position, Units[i].Position);
 			if (Distance > MaxDistance + CombatEpsilon)
 			{
