@@ -276,6 +276,14 @@ void AHexPlayerController::PlayerTick(float DeltaTime)
 			bDeployPending = false;
 		}
 	}
+	if (WasInputKeyJustPressed(EKeys::G))
+	{
+		// 收回：把当前选中的己方场上单位退回备战栏（P1）
+		if (SelectedFieldUid != INDEX_NONE && Match.RecoverUnit(1, SelectedFieldUid))
+		{
+			SelectedFieldUid = INDEX_NONE;
+		}
+	}
 	if (WasInputKeyJustPressed(EKeys::Escape))
 	{
 		UIState.SelectedBenchIndex = INDEX_NONE;

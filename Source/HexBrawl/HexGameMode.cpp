@@ -138,33 +138,39 @@ void AHexGameMode::SyncTokens()
 	TMap<int32, FTokenWant> Want;
 	const FString NoneName = TEXT("");
 
-	for (const FHexMatchPlayer& P : Match.Players)
+	// 己方（座位 1）的棋子始终可见
+	if (const FHexMatchPlayer* P1 = Match.GetPlayer(1))
 	{
-		if (P.bEliminated)
+		if (P1->MasterUid != INDEX_NONE)
 		{
-			continue;
+			FTokenWant W; W.Coord = P1->MasterCoord; W.Color = P1->Color;
+			Want.Add(P1->MasterUid, W);
 		}
-		// 御主
-		if (P.MasterUid != INDEX_NONE)
+		if (P1->bHasServant && !P1->Servant.State.bPermanentlyDead)
 		{
-			FTokenWant W; W.Coord = P.MasterCoord; W.Color = P.Color;
-			Want.Add(P.MasterUid, W);
+			FTokenWant W; W.Coord = P1->Servant.Coord; W.Color = P1->Color * 0.8f + FLinearColor(0.2f, 0.2f, 0.2f);
+			Want.Add(P1->Servant.Uid, W);
 		}
-		// 从者
-		if (P.bHasServant && !P.Servant.State.bPermanentlyDead)
-		{
-			FTokenWant W; W.Coord = P.Servant.Coord; W.Color = P.Color * 0.8f + FLinearColor(0.2f, 0.2f, 0.2f);
-			Want.Add(P.Servant.Uid, W);
-		}
-		// 场上常规弈子
-		for (const FHexMatchUnit& U : P.Units)
+		for (const FHexMatchUnit& U : P1->Units)
 		{
 			if (U.bDeployed)
 			{
-				FTokenWant W; W.Coord = U.Coord; W.Color = P.Color * 0.75f + FLinearColor(0.15f, 0.15f, 0.15f);
+				FTokenWant W; W.Coord = U.Coord; W.Color = P1->Color * 0.75f + FLinearColor(0.15f, 0.15f, 0.15f);
 				Want.Add(U.Uid, W);
 			}
 		}
+	}
+
+	// 敌方：只显示座位 1 当前视野里看得见的单位（暗棋御主默认看不见）
+	const FHexMatchSeatView SeatView = Match.BuildSeatView(1);
+	for (const FHexVisibleUnit& VU : SeatView.VisibleUnits)
+	{
+		if (VU.OwnerSeat == 1 || VU.Uid == INDEX_NONE)
+		{
+			continue;
+		}
+		FTokenWant W; W.Coord = VU.Coord; W.Color = HexPlayerColor(VU.OwnerSeat - 1);
+		Want.Add(VU.Uid, W);
 	}
 	// 精英怪
 	for (const FHexMatchElite& E : Match.Elites)
@@ -259,12 +265,16 @@ void AHexGameMode::SpawnCamera()
 	const FVector Center = (Min + Max) * 0.5f;
 	const float ExtentX = Max.X - Min.X;
 	const float ExtentY = Max.Y - Min.Y;
-	CameraCenter = FVector(Center.X, Center.Y, 2600.f);
-	CameraOrthoWidth = FMath::Clamp(FMath::Max(ExtentX, ExtentY) * 1.25f, 2600.f, 9000.f);
+	// 斜俯视（类似云顶）：俯仰 -55°，从地图南侧斜着看下去
+	const FRotator CamRot(-55.f, 0.f, 0.f);
+	const FVector Forward = CamRot.Vector();
+	const FVector Target(Center.X, Center.Y, 0.f);
+	CameraCenter = Target - Forward * 3000.f;
+	CameraOrthoWidth = FMath::Clamp(FMath::Max(ExtentX, ExtentY) * 1.4f, 2800.f, 9000.f);
 
 	BoardCamera = World->SpawnActor<ACameraActor>(
 		ACameraActor::StaticClass(),
-		FTransform(FRotator(-90.f, 0.f, 0.f), CameraCenter));
+		FTransform(CamRot, CameraCenter));
 
 	if (BoardCamera)
 	{
