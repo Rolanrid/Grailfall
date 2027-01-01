@@ -39,6 +39,16 @@ enum class EHexCombatEventType : uint8
 	BattleEnd
 };
 
+/** P2 指定的进攻优先级（规则 6.2）。 */
+enum class EHexCombatTargetPriority : uint8
+{
+	Nearest,
+	ServantFirst,
+	MasterFirst,
+	RegularFirst,
+	EliteFirst
+};
+
 /** 战斗单位快照。输入后本模块只改自己的副本，不回写调用方。 */
 struct FHexCombatUnit
 {
@@ -68,6 +78,29 @@ struct FHexCombatUnit
 	bool bInSpiritForm = false;
 	/** 暗棋御主等：为 true 时敌方不能主动索敌，也不能被御主技能指定。 */
 	bool bHiddenFromEnemies = false;
+
+	// ---- 规则 v0.2 的可选扩展（默认值保持旧行为；HexMatch 会打开）----
+	/** 护盾：先于 HP 吸收普通伤害；默认 0。 */
+	float Shield = 0.f;
+	/** 每个三阶段第一次受到伤害的减免比例（0..1）；与 DamageReduction 相加后封顶 80%。 */
+	float FirstHitDamageReduction = 0.f;
+	/** 每个三阶段第一次攻击的伤害倍率（默认 1）。 */
+	float FirstAttackMultiplier = 1.f;
+	/** 受到的所有伤害减免比例（0..1），与 FirstHitDamageReduction 相加后封顶 80%。 */
+	float DamageReduction = 0.f;
+	/** 对从者伤害加成（0..1）；P3 每次攻击/技能伤害对从者目标乘 (1+该值)。 */
+	float DamageVsServantBonus = 0.f;
+	/** 该单位的攻击间隔（秒）；<= 0 时使用 FHexCombatSettings::AttackIntervalSeconds。 */
+	float AttackInterval = 0.f;
+	/** 精英怪：P3 中按规则排在玩家单位之后，且只使用自身视野。 */
+	bool bIsElite = false;
+	/**
+	 * 御主可被哪些攻击者指定：bit0..5 = 玩家 1..6，bit31 = 精英/无主攻击者。
+	 * 仅当 Settings.bUseKnowledgeMaskForMasters=true 时生效；非御主忽略此字段。
+	 */
+	uint32 TargetableByMask = 0;
+	/** 令咒·强制的优先目标 Uid；仍须可见/可战，无效则回到普通索敌。 */
+	int32 ForcedTargetUnitId = INDEX_NONE;
 };
 
 /** 御主在二阶段下的一条技能命令；战斗开始时按顺序结算一次。 */
@@ -91,6 +124,8 @@ struct FHexCombatSideCommand
 	int32 PlayerId = 0;
 	/** 指定优先攻击的敌方玩家（按 OwnerPlayerId 匹配）；0 = 不指定。 */
 	int32 PreferredEnemyPlayerId = 0;
+	/** 二阶段指定的进攻优先级；bRuleTargeting=true 时生效。 */
+	EHexCombatTargetPriority TargetPriority = EHexCombatTargetPriority::Nearest;
 	/** 御主技能命令，按数组顺序各施放一次。 */
 	TArray<FHexCombatMasterAction> MasterActions;
 };
@@ -118,6 +153,20 @@ struct FHexCombatSettings
 	bool bShuffleActivationOrder = true;
 	/** 是否记录时间线事件（关闭可省内存，统计仍会输出）。 */
 	bool bRecordEvents = true;
+
+	// ---- 规则 v0.2 的可选扩展；默认全部 false，保持旧自检/旧行为 ----
+	/** 玩家视野 = 己方(同 FactionId) 所有存活实体单位的视野并集。 */
+	bool bUseFactionVisionUnion = false;
+	/** 使用规则 6.2 的目标选择：类别优先级、精英最后、距离/HP/座位打破手段。 */
+	bool bRuleTargeting = false;
+	/** 在规则索敌里保留“从者先打从者 / 非从者先打非从者”的棋子类型优先。 */
+	bool bPreferSameClass = false;
+	/** bRuleTargeting 时御主目标按 TargetableByMask 判定（知识位图）。 */
+	bool bUseKnowledgeMaskForMasters = false;
+	/** 目标未死亡且未离开视野时保持当前目标，不因更近的敌人而切换。 */
+	bool bKeepTargetUntilInvalid = false;
+	/** 一方全灭（没有存活单位）时提前结束模拟。 */
+	bool bEndWhenOneSideRemains = false;
 };
 
 /** 战斗输入。 */

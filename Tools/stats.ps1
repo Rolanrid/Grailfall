@@ -289,7 +289,7 @@ function Test-GameRecord {
         }
         if ($victoryOk) {
             $victoryType = [string]$Game.victory.type
-            $allowedTypes = @('only_master_left', 'grail_arrival', 'hard_round_cap', 'timeout', 'abort', 'error')
+            $allowedTypes = @('only_master_left', 'grail_arrival', 'hard_round_cap', 'draw', 'timeout', 'abort', 'error', 'none')
             if ($allowedTypes -notcontains $victoryType) {
                 $errors.Add('victory.type 不在允许集合: ' + ($allowedTypes -join '/'))
             }
@@ -436,7 +436,181 @@ function Test-GameRecord {
         }
     }
 
+    if ($null -ne $Game.PSObject.Properties['stuck']) {
+        if (-not ($Game.stuck -is [bool])) {
+            $errors.Add('stuck 必须是 bool（可选）')
+        } elseif ($Game.stuck -and ($Game.validForBalance -is [bool]) -and $Game.validForBalance) {
+            $errors.Add('stuck=true 的对局不能标记 validForBalance=true')
+        }
+    }
+
     return [pscustomobject]@{ Valid = ($errors.Count -eq 0); Errors = @($errors) }
+}
+
+# ---------------------------------------------------------------------------
+# HexAutoGames 原生精简格式适配
+#
+# 2027-01-01 实测的原生行结构（缺少 v1 schema 的若干字段）：
+#   gameId, date, seed, mode, commit, rounds, victory{type,winnerSeat},
+#   validForBalance, stuck, players[{seat,agent,servant,rank,wonCup,finalMana,
+#   finalLevel,finalHp,finalCharm,commandSpellsUsed,eliminatedRound}]
+# 适配只做机械映射并明确标出 placeholder；不编造“干净工作区/真实开关”。
+# ---------------------------------------------------------------------------
+
+function Get-NativeProp {
+    param($Obj, [string]$Name)
+    if ($null -eq $Obj -or -not ($Obj -is [System.Management.Automation.PSCustomObject])) { return $null }
+    $p = $Obj.PSObject.Properties[$Name]
+    if ($null -eq $p) { return $null }
+    return $p.Value
+}
+
+function Test-IsNativeHexAutoRecord {
+    param($Game)
+    if (-not ($Game -is [System.Management.Automation.PSCustomObject])) { return $false }
+    if ($null -ne $Game.PSObject.Properties['schemaVersion']) { return $false }
+    if ($null -eq $Game.PSObject.Properties['players']) { return $false }
+    if ($null -eq $Game.PSObject.Properties['victory']) { return $false }
+    if ($null -eq $Game.PSObject.Properties['seed'] -and $null -eq $Game.PSObject.Properties['gameId']) { return $false }
+    return $true
+}
+
+function ConvertTo-V1FromNative {
+    param($Game)
+    $legitTypes = @('only_master_left', 'grail_arrival', 'hard_round_cap')
+    $typeRaw = Get-NativeProp (Get-NativeProp $Game 'victory') 'type'
+    $type = if ($null -ne $typeRaw) { [string]$typeRaw } else { 'none' }
+
+    $stuck = $false
+    $stuckRaw = Get-NativeProp $Game 'stuck'
+    if ($stuckRaw -is [bool]) { $stuck = [bool]$stuckRaw }
+
+    $players = @()
+    $winnerCount = 0
+    foreach ($p in @(Get-NativeProp $Game 'players')) {
+        if (-not ($p -is [System.Management.Automation.PSCustomObject])) {
+            $players += $p
+            continue
+        }
+        $won = $false
+        $wc = Get-NativeProp $p 'wonCup'
+        if ($wc -is [bool]) { $won = [bool]$wc }
+        if ($won) { $winnerCount++ }
+
+        # 原生 -1（或 0）表示“未被淘汰”；v1 用 null。
+        $elim = $null
+        $elimRaw = Get-NativeProp $p 'eliminatedRound'
+        if ($null -ne $elimRaw -and (Test-IsIntegerValue $elimRaw) -and [int]$elimRaw -ge 1) {
+            $elim = [int]$elimRaw
+        }
+
+        $servant = $null
+        $srvRaw = Get-NativeProp $p 'servant'
+        if ($null -ne $srvRaw) {
+            $srv = [string]$srvRaw
+            if (-not [string]::IsNullOrWhiteSpace($srv)) { $servant = $srv }
+        }
+
+        $master = 'master.base'
+        $masterRaw = Get-NativeProp $p 'master'
+        if ($masterRaw -is [string] -and -not [string]::IsNullOrWhiteSpace([string]$masterRaw)) {
+            $master = [string]$masterRaw
+        }
+
+        $players += [pscustomobject][ordered]@{
+            seat = Get-NativeProp $p 'seat'
+            agent = Get-NativeProp $p 'agent'
+            master = $master
+            servant = $servant
+            rank = Get-NativeProp $p 'rank'
+            wonCup = Get-NativeProp $p 'wonCup'
+            finalMana = Get-NativeProp $p 'finalMana'
+            finalLevel = Get-NativeProp $p 'finalLevel'
+            finalHp = Get-NativeProp $p 'finalHp'
+            finalCharm = Get-NativeProp $p 'finalCharm'
+            commandSpellsUsed = Get-NativeProp $p 'commandSpellsUsed'
+            eliminatedRound = $elim
+        }
+    }
+
+    # 合法胜利才保留 winnerSeat；其余类型（draw/timeout/abort/error/none）置 null。
+    $winnerSeat = $null
+    $victory = Get-NativeProp $Game 'victory'
+    $wsRaw = Get-NativeProp $victory 'winnerSeat'
+    if ($null -ne $wsRaw -and (Test-IsIntegerValue $wsRaw) -and [int]$wsRaw -ge 1 -and [int]$wsRaw -le 6) {
+        $winnerSeat = [int]$wsRaw
+    }
+    if ($legitTypes -notcontains $type) { $winnerSeat = $null }
+
+    $roundsRaw = Get-NativeProp $Game 'rounds'
+    $vRoundRaw = Get-NativeProp $victory 'round'
+    $vRound = $vRoundRaw
+    if ($null -eq $vRound -and (Test-IsIntegerValue $roundsRaw)) { $vRound = [int]$roundsRaw }
+
+    # 只有游戏侧标记 true 且满足结构条件才保留 true；stuck / 无合法胜利 / 非唯一胜者会降级为 false。
+    $valid = $false
+    $validRaw = Get-NativeProp $Game 'validForBalance'
+    if ($validRaw -is [bool] -and [bool]$validRaw) { $valid = $true }
+    if ($stuck -or ($legitTypes -notcontains $type) -or ($winnerCount -ne 1)) { $valid = $false }
+
+    $gameIdRaw = Get-NativeProp $Game 'gameId'
+    if ($null -eq $gameIdRaw) { $gameIdRaw = Get-NativeProp $Game 'seed' }
+    $seedRaw = Get-NativeProp $Game 'seed'
+    if ($null -eq $seedRaw) { $seedRaw = Get-NativeProp $Game 'gameId' }
+
+    $design = 'native.hexautogames'
+    $designRaw = Get-NativeProp $Game 'design'
+    if ($designRaw -is [string] -and -not [string]::IsNullOrWhiteSpace([string]$designRaw)) { $design = [string]$designRaw }
+
+    $toggles = $null
+    $togglesRaw = Get-NativeProp $Game 'toggles'
+    if ($togglesRaw -is [System.Management.Automation.PSCustomObject] -and @($togglesRaw.PSObject.Properties).Count -gt 0) {
+        $toggles = $togglesRaw
+    } else {
+        $toggles = [pscustomobject][ordered]@{ '_notRecorded' = $true }
+    }
+
+    $worktreeDirty = $true   # 未记录 = 不可验证，保守按 true（stats 会明确警告）
+    $wdRaw = Get-NativeProp $Game 'worktreeDirty'
+    if ($wdRaw -is [bool]) { $worktreeDirty = [bool]$wdRaw }
+
+    $commit = 'unknown'
+    $commitRaw = Get-NativeProp $Game 'commit'
+    if ($commitRaw -is [string] -and -not [string]::IsNullOrWhiteSpace([string]$commitRaw)) { $commit = [string]$commitRaw }
+    $build = 'unknown'
+    $buildRaw = Get-NativeProp $Game 'build'
+    if ($buildRaw -is [string] -and -not [string]::IsNullOrWhiteSpace([string]$buildRaw)) { $build = [string]$buildRaw }
+    $rulesVersion = 'unknown'
+    $rvRaw = Get-NativeProp $Game 'rulesVersion'
+    if ($rvRaw -is [string] -and -not [string]::IsNullOrWhiteSpace([string]$rvRaw)) { $rulesVersion = [string]$rvRaw }
+    $mode = 'auto'
+    $modeRaw = Get-NativeProp $Game 'mode'
+    if ($modeRaw -is [string] -and -not [string]::IsNullOrWhiteSpace([string]$modeRaw)) { $mode = [string]$modeRaw }
+
+    # 先复制未知的额外字段（若将来的原生格式已加入 v1 字段，这里也会保留），再覆盖我们规范化的值。
+    $norm = [ordered]@{}
+    foreach ($prop in $Game.PSObject.Properties) {
+        if (@('gameId', 'victory', 'players', 'seed', 'mode', 'stuck', 'validForBalance', 'worktreeDirty', 'toggles', 'design', 'commit', 'build', 'rulesVersion') -contains $prop.Name) { continue }
+        $norm[$prop.Name] = $prop.Value
+    }
+    $norm['schemaVersion'] = 1
+    $norm['gameId'] = [string]$gameIdRaw
+    $norm['date'] = Get-NativeProp $Game 'date'
+    $norm['commit'] = $commit
+    $norm['worktreeDirty'] = $worktreeDirty
+    $norm['build'] = $build
+    $norm['rulesVersion'] = $rulesVersion
+    $norm['design'] = $design
+    $norm['seed'] = $seedRaw
+    $norm['mode'] = $mode
+    $norm['toggles'] = $toggles
+    $norm['rounds'] = $roundsRaw
+    $norm['victory'] = [pscustomobject][ordered]@{ type = $type; winnerSeat = $winnerSeat; round = $vRound }
+    $norm['validForBalance'] = $valid
+    $norm['stuck'] = $stuck
+    $norm['players'] = $players
+    $norm['sourceFormat'] = 'native-hexautogames'
+    return [pscustomobject]$norm
 }
 
 # ---------------------------------------------------------------------------
@@ -821,6 +995,8 @@ $counters = @{
     ExcludedInvalid = 0
     ExcludedDirty = 0
     DuplicateGameIds = 0
+    NativeIncluded = 0
+    StuckIncluded = 0
 }
 
 foreach ($file in $files) {
@@ -836,6 +1012,17 @@ foreach ($file in $files) {
             $counters.Malformed++
             if ($issues.Count -lt 20) { $issues.Add("$($file.Name):$lineNo JSON 解析失败: $($_.Exception.Message)") }
             continue
+        }
+        if (Test-IsNativeHexAutoRecord -Game $obj) {
+            try {
+                $obj = ConvertTo-V1FromNative -Game $obj
+            } catch {
+                $counters.Malformed++
+                if ($issues.Count -lt 20) {
+                    $issues.Add("$($file.Name):$lineNo 原生格式适配失败: $($_.Exception.Message)")
+                }
+                continue
+            }
         }
         $check = Test-GameRecord -Game $obj
         if (-not $check.Valid) {
@@ -857,6 +1044,10 @@ foreach ($file in $files) {
         }
         $seenGameIds[$gid] = $true
         $included += $obj
+        if ($null -ne $obj.PSObject.Properties['sourceFormat'] -and [string]$obj.sourceFormat -eq 'native-hexautogames') {
+            $counters.NativeIncluded++
+        }
+        if ($obj.stuck -is [bool] -and $obj.stuck) { $counters.StuckIncluded++ }
     }
 }
 
@@ -912,6 +1103,12 @@ $uniqueSeedCount = @($included | ForEach-Object { [string]$_.seed } | Sort-Objec
 if ($simulatedGames -gt 0) {
     $warnings.Add("包含 simulated=true 的记录 $simulatedGames 局：这是模拟/示例数据，不是游戏真实结果，绝不能作为平衡结论。")
 }
+if ($counters.NativeIncluded -gt 0) {
+    $warnings.Add("检测到 HexAutoGames 原生精简格式 $($counters.NativeIncluded) 局：缺少 schemaVersion / build / worktreeDirty / rulesVersion / design / toggles / victory.round / players[].master 等字段；已按 v1 归一（worktreeDirty 未记录时保守按 true，toggles 记为 {_notRecorded:true}，master 记 master.base，eliminatedRound -1 记 null，victory.round=rounds）。正式平衡结论前请让游戏侧按 §4 写出这些字段。")
+}
+if ($counters.StuckIncluded -gt 0) {
+    $warnings.Add("包含 stuck=true 的记录 $($counters.StuckIncluded) 局；它们已按 validForBalance=false 处理（或本不应计入有效样本）。")
+}
 if ($dirtyGames -gt 0) {
     $warnings.Add("包含 worktreeDirty=true 的记录 $dirtyGames 局；正式确认请用干净工作区的数据，或加 -ExcludeDirty。")
 }
@@ -956,6 +1153,8 @@ $meta = [pscustomobject][ordered]@{
     excludedDirty = $counters.ExcludedDirty
     malformedRecords = $counters.Malformed
     duplicateGameIdsSkipped = $counters.DuplicateGameIds
+    nativeCompactRecords = $counters.NativeIncluded
+    stuckGames = $counters.StuckIncluded
     modeFilter = $Mode
     includeInvalid = [bool]$IncludeInvalid
     excludeDirty = [bool]$ExcludeDirty

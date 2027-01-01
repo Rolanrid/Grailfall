@@ -1,38 +1,36 @@
 ﻿<#
 .SYNOPSIS
-    批量自动对局驱动（骨架）：先把“这一批要对局什么”固化成 job.json。
+    批量自动对局驱动：生成 job，并通过 EngineWire 调用游戏内 HexAutoGames。
 
 .DESCRIPTION
-    当前（M0）游戏代码还没有暴露自动对局入口，因此本脚本的重点是定义并生成
-    job 描述文件（TestData\runs\run_*.json），包含：每局种子、设计名、要覆盖的
-    规则开关、输出路径、来源 commit / 工作区是否脏。本脚本本身不启动或关闭 UE。
+    HexAutoGames <Count> <Seed> 已在 PIE 中上线（2027-01-01 实测）：
+      * 6 个 bot 各开一局 FHexMatch，种子依次为 Seed..Seed+Count-1；
+      * 每局一行 JSONL 写到 TestData\results_<时间戳>.jsonl（游戏自己挑文件名）；
+      * 结果是“原生精简格式”（缺少 schemaVersion/build/worktreeDirty/rulesVersion/
+        design/toggles/victory.round/players[].master 等）；stats.ps1 会自动归一
+        并给出字段缺失警告。
 
-    lead 计划在 PlayerController 增加 HexSelftest [seed] 与 HexAutoGames [count] [seed]
-    （后者：6 个 bot 自动打 count 局，每局一行 JSONL 写到 TestData/results_*.jsonl）。
-    等这两个命令和输出字段定稿后，补一个 runner 脚本（约定见下），再把
-    -RunnerScript 指向它即可：
+    本脚本先生成 job（TestData\runs\run_*.json），再调用 runner
+    （默认 Tools\autoplay_runner.ps1；可用 -RunnerScript 替换）：
 
         Tools\autoplay_runner.ps1 -JobPath <job.json> -OutFile <results.jsonl>
 
-    runner 的职责：
-      1. 以无界面/快速模式跑完 job.games 局；每局一个独立种子；
-      2. 每局向 OutFile 追加一行 Doc\测试计划.md 定义的 JSONL；
-      3. 把工作区 commit / worktreeDirty / rulesVersion / build、以及全部生效
-         toggles 写进每条记录（job 里的 togglesOverride 只是覆盖值）；
-      4. 全部完成才退出 0；任一对局失败或未完成 → 非 0，并保留已写记录。
+    默认 runner 只做三件事：只读查 PIE → 未运行才 control_editor.play →
+    console_command "HexAutoGames <Count> <SeedBase>"；然后把游戏刚写的
+    results_*.jsonl 找到并移动到 -OutFile。它**不会** stop/close 编辑器或 PIE，
+    跑完 PIE 保持原样（如果原本没开，会被打开）。
 
-    本脚本不会编造游戏结果；没有 -DryRun 且没有 -RunnerScript 时，它只写 job
-    然后以退出码 4 报告“入口尚未接入”。
+    **UE 锁：** 只有持有 UE 锁（或 lead 同意）时才可执行非 -DryRun 的运行。
+    当前 HexAutoGames 只接受 Count/Seed，不接受 design/toggles/ruleOverrides；
+    runner 会拒绝这些未生效的覆盖以及需要夹具注入的 design。
+    -DryRun 只生成 job，不接触 UE。
 
 .PARAMETER Games
     本批局数，默认 20。
 
 .PARAMETER BaseSeed
-    种子基准，0..4294967295。
-
-.PARAMETER SeedStride
-    每局种子增量，默认 7919（与 2^32 互素）。种子 = (BaseSeed + i*SeedStride) mod 2^32。
-    避免连续整数种子在弱随机数实现下产生相位相关；游戏侧仍必须用合格 PRNG。
+    种子基准，0..2147483647；本批种子为 BaseSeed..BaseSeed+Games-1（游戏入口
+    使用 int32，所以要求 BaseSeed+Games-1 ≤ 2147483647）。
 
 .PARAMETER Design
     夹具名，例如 baseline / seat-mirror / servant-rotate / toggle-off-airdrop。
@@ -43,18 +41,16 @@
     TestData\results_<yyyyMMdd_HHmmss>.jsonl。
 
 .PARAMETER TogglesFile
-    可选，JSON 对象文件（规则开关的覆盖值）。未来由 lead/烛提供正式的
-    FHexRules 默认值文件；当前不放模板，以免把“设计草案”误当作默认值。
+    可选，JSON 对象文件（规则开关覆盖）。**当前 HexAutoGames 不支持覆盖开关**；
+    非 -DryRun 时默认 runner 会拒绝；-DryRun 仅把意图写进 job 供以后接口用。
 
 .PARAMETER RuleOverridesJson
-    可选，JSON 对象字符串，记录非开关类规则参数覆盖（例如空投间隔）。
+    可选，JSON 对象字符串，记录非开关类规则参数覆盖；**当前入口同样不支持**。
 
 .PARAMETER RunnerScript
-    可选，未来接入的 runner（PowerShell 脚本）。给了才会真正调用游戏。
-    lead 计划中的入口是控制台命令 HexAutoGames [count] [seed]；runner 定稿后
-    应改为调用它（并把实际 seed / 全部生效开关 / 版本写进结果）。
-    调用参数固定为 -JobPath / -OutFile；本原型没有超时/进度控制，
-    等入口确定后再补（不要在 UE 被占用时调用）。
+    runner（PowerShell 脚本）。不指定且非 -DryRun 时默认用
+    Tools\autoplay_runner.ps1（它调用 Tools\mcp.ps1 → HexAutoGames）。
+    自定义 runner 也按 -JobPath / -OutFile 调用。
 
 .PARAMETER DryRun
     只生成 job 并退出 0，不调用 runner。
@@ -64,13 +60,12 @@
 
 .NOTES
     PowerShell 5.1 兼容；本文件必须保持 UTF-8 BOM。
-    退出码：0 成功/DryRun；2 参数或路径错误；4 未接入入口；5 runner 失败或输出异常。
+    退出码：0 成功/DryRun；2 参数或路径错误；4 找不到 runner；5 runner 失败或输出异常。
 #>
 [CmdletBinding()]
 param(
     [int]$Games = 20,
     [long]$BaseSeed = 20270101,
-    [long]$SeedStride = 7919,
     [string]$Design = 'baseline',
     [string]$OutFile,
     [string]$TogglesFile,
@@ -100,8 +95,8 @@ function Write-Utf8NoBom {
 }
 
 if ($Games -lt 1 -or $Games -gt 1000000) { Write-Output 'ERROR: -Games 必须在 1..1000000'; exit 2 }
-if ($BaseSeed -lt 0 -or $BaseSeed -gt 4294967295) { Write-Output 'ERROR: -BaseSeed 必须在 0..4294967295'; exit 2 }
-if ($SeedStride -lt 1 -or $SeedStride -gt 4294967295) { Write-Output 'ERROR: -SeedStride 必须在 1..4294967295'; exit 2 }
+if ($BaseSeed -lt 0 -or $BaseSeed -gt 2147483647) { Write-Output 'ERROR: -BaseSeed 必须在 0..2147483647（游戏入口用 int32）'; exit 2 }
+if (($BaseSeed + $Games - 1) -gt 2147483647) { Write-Output 'ERROR: BaseSeed+Games-1 超出 int32 上限 2147483647'; exit 2 }
 if ([string]::IsNullOrWhiteSpace($Design)) { Write-Output 'ERROR: -Design 不能为空'; exit 2 }
 
 $now = Get-Date
@@ -151,17 +146,10 @@ if ($RuleOverridesJson) {
     }
 }
 
-# 生成不重复的 32 位种子；同一步长与 2^32 不互素时可能提前回绕，直接报错而不是静默重用。
+# 与 HexAutoGames 对齐：逐局种子是连续区间 BaseSeed..BaseSeed+Games-1。
 $seeds = New-Object System.Collections.Generic.List[int64]
-$seenSeeds = @{}
 for ($i = 0; $i -lt $Games; $i++) {
-    $s = [int64](([int64]$BaseSeed + [int64]$i * [int64]$SeedStride) % 4294967296L)
-    if ($seenSeeds.ContainsKey($s)) {
-        Write-Output ("ERROR: 种子回绕重复（第 {0} 局，seed={1}）；请减小 Games 或换一个与 2^32 互素的 SeedStride。" -f $i, $s)
-        exit 2
-    }
-    $seenSeeds[$s] = $true
-    $seeds.Add($s)
+    $seeds.Add([int64]($BaseSeed + $i))
 }
 
 # 来源信息仅作 job 描述；正式结果必须由 runner/游戏在每条记录里自己写。
@@ -187,6 +175,8 @@ $job = [pscustomobject][ordered]@{
     createdAt = $now.ToString('yyyy-MM-ddTHH:mm:sszzz')
     design = $Design
     games = $Games
+    seedBase = [int]$BaseSeed
+    seedRule = 'consecutive'
     seeds = @($seeds.ToArray())
     mode = 'auto'
     togglesOverride = $togglesOverride
@@ -198,32 +188,30 @@ $job = [pscustomobject][ordered]@{
         branch = $branch
         worktreeDirty = [bool]$worktreeDirty
     }
-    notes = 'togglesOverride 为 null 表示使用游戏默认规则开关；结果记录必须写全部生效 toggles。'
+    notes = '当前 HexAutoGames 只接受 Count/Seed；togglesOverride/ruleOverrides 仅作未来接口意图，默认 runner 会拒绝非空值。'
 }
 Write-Utf8NoBom -FileName $jobPath -Text ($job | ConvertTo-Json -Depth 10)
 
 Write-Output ('已生成 job: {0}' -f $jobPath)
-Write-Output ('design={0}; games={1}; seeds=[{2} .. {3}] (stride {4}); out={5}' -f $Design, $Games, $seeds[0], $seeds[$seeds.Count - 1], $SeedStride, $OutFile)
+Write-Output ('design={0}; games={1}; seeds=[{2} .. {3}] (连续); out={4}' -f $Design, $Games, $seeds[0], $seeds[$seeds.Count - 1], $OutFile)
 Write-Output ('来源: commit={0}; branch={1}; worktreeDirty={2}' -f $commit, $branch, $worktreeDirty)
 if (-not $TogglesFile) {
-    Write-Output '提示: 未给 -TogglesFile；job.togglesOverride=null，runner 必须按游戏默认开关运行并把生效值写进每条结果。'
+    Write-Output '提示: 未给 -TogglesFile；job.togglesOverride=null。当前 HexAutoGames 只按默认规则跑，原生结果不会写生效 toggles（stats 会给出原生格式警告）。'
 }
 
 if ($DryRun) {
-    Write-Output 'DryRun：未调用游戏内入口（不启动 UE）。'
+    Write-Output 'DryRun：未调用游戏内入口（不启动 UE、不发送 console_command）。'
     exit 0
 }
 
 if (-not $RunnerScript) {
-    Write-Output '尚未接入游戏内自动对局入口：没有 -RunnerScript，本次没有运行任何对局。'
-    Write-Output '等 lead 的 HexAutoGames [count] [seed] 定稿后，把入口封成 Tools\autoplay_runner.ps1 -JobPath <job> -OutFile <results>，再带 -RunnerScript 运行本脚本。'
-    exit 4
+    $RunnerScript = Join-Path $PSScriptRoot 'autoplay_runner.ps1'
 }
 
 $runnerFull = Resolve-ProjectPath $RunnerScript
 if (-not (Test-Path -LiteralPath $runnerFull)) {
-    Write-Output "ERROR: 找不到 runner: $runnerFull"
-    exit 2
+    Write-Output "ERROR: 找不到 runner: $runnerFull（需要 -RunnerScript 指向可执行脚本，或使用默认 Tools\autoplay_runner.ps1）"
+    exit 4
 }
 Write-Output ('调用 runner: {0} -JobPath "{1}" -OutFile "{2}"' -f $runnerFull, $jobPath, $OutFile)
 $runnerArgs = @{ JobPath = $jobPath; OutFile = $OutFile }
@@ -250,7 +238,7 @@ if ($lineCount -ne $Games) {
 if ($SkipStats) { exit 0 }
 
 Write-Output '===== stats.ps1 校验/统计 ====='
-& (Join-Path $PSScriptRoot 'stats.ps1') -Path $OutFile -Mode auto -MinGames $Games
+& (Join-Path $PSScriptRoot 'stats.ps1') -Path $OutFile -Mode auto
 if ($LASTEXITCODE -ne 0) {
     Write-Output "ERROR: stats.ps1 退出码 $LASTEXITCODE（输出校验未通过或没有可用样本）。"
     exit 5

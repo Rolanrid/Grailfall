@@ -93,24 +93,25 @@ namespace HexMap
 struct FHexMapGenOptions
 {
 	// ---- 机制开关（语义对齐 规则细则 §9.1 中会影响地图数据的部分）----
-	bool bEnableCellDestruction = true;   // false: 无毁灭计划/预告（也无奇数额外毁灭）
-	bool bEnableGrail = true;             // false: 无圣杯格；无 R13 靠近转化；无奇数额外毁灭
-	bool bEnableGrailPush = true;         // false: 无奇数额外毁灭；R13 靠近转化 helper 返回空（需 bEnableGrail）
+	bool bEnableCellDestruction = true;   // false: 无毁灭计划/预告（R4–R14 整表不生成）
+	bool bEnableGrail = true;             // false: 无圣杯格；无 R13 靠近转化；毁灭表仍照常（R4–R14）
+	bool bEnableGrailPush = true;         // false: 只关 R13 靠近 helper/空投静态预留；不影响 R4–R14 毁灭表
 	bool bEnableAirdrop = true;           // false: 无精英怪、无空投格型转化
 	bool bEnableAirdropMonsters = true;   // false: 只关精英怪（仍做空投格型转化）
 	bool bEnableAirdropCellMarking = true;// false: 只关空投格型转化（仍出精英怪）
 	bool bEnableTerrainHeight = true;     // false: 生成时全部高度为 0（平地图/调试；规则按 h0 处理）
 
 	// ---- 计划窗口 ----
-	int32 PlannedRounds = 30;             // 毁灭/空投计划覆盖回合数（回合从 1 起；规则默认 MaxRounds=30）
+	int32 PlannedRounds = 30;             // 计划覆盖回合数（毁灭表固定 R4–R14，空投表到 R29）
 	int32 GrailApproachRound = 13;        // R13 靠近转化发生的回合（影响 helper 与空投模拟）
 
+	// 新毁灭表（规则 §2.8 v0.3）：R4–R14 每回合×每区，R14 末每非圣杯区保留 10%（DestroyQuota=90%）。
 	// 已移除的旧参数：TargetTileCount / MinTileCount / MaxTileCount / RegionCount /
 	// GrailRegionSize / ResourceFraction / EventFraction / HarborResourceBias /
 	// OldTownEventBias / DestroyFraction 系列 / AirdropFirstRound / AirdropInterval /
 	// EliteSpawnCandidateCount / AirdropResourceConvertChance / AirdropEventConvertChance /
-	// bEnableDestruction / bEnableEvents / bEnableResources 等。
-	// 原因：规则 v0.1 已固定 8 区 1000 格、固定节拍与固定数量；旧随机参数不再合法。
+	// bEnableDestruction / bEnableEvents / bEnableResources / PressureCellsPerRegion 等。
+	// 原因：规则/内容表已固定 8 区 1000 格、固定节拍与固定数量；旧随机参数不再合法。
 };
 
 /** 一个六角格的全部地图数据。 */
@@ -130,7 +131,7 @@ struct FHexRegion
 	int32 RegionId = INDEX_NONE;
 	EHexRegionType Type = EHexRegionType::City;
 	FHexCoord Center;            // 供旧代码兼容：非圣杯区=该区出生候选格；圣杯区=圣杯格（无圣杯格时有值）
-	int32 DestroyQuota = 0;      // 整局累计可毁上限 floor(原格数×40%)；圣杯区 0
+	int32 DestroyQuota = 0;      // 整局累计可毁数 floor(原格数×90%)；圣杯区 0（R14 末留 10%）
 	TArray<FHexCoord> Cells;     // 区域内所有格（按全局格序排序）
 };
 

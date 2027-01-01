@@ -253,18 +253,112 @@ void AHexPlayerController::HexSelfTest()
 	UE_LOG(LogTemp, Display, TEXT("%s"), *Report);
 }
 
+static FString HexRulesTogglesJson(const FHexRules& R)
+{
+	TArray<FString> Parts;
+#define HB_TOGGLE(F) Parts.Add(FString::Printf(TEXT("\"%s\":%s"), TEXT(#F), R.F ? TEXT("true") : TEXT("false")))
+	HB_TOGGLE(bEnableAirdrop);
+	HB_TOGGLE(bEnableAirdropMonsters);
+	HB_TOGGLE(bEnableAirdropCellMarking);
+	HB_TOGGLE(bEnableCellDestruction);
+	HB_TOGGLE(bEnableGrail);
+	HB_TOGGLE(bEnableGrailPush);
+	HB_TOGGLE(bEnableEvents);
+	HB_TOGGLE(bEnableResourceCells);
+	HB_TOGGLE(bEnableTerrainHeight);
+	HB_TOGGLE(bEnableFogOfWar);
+	HB_TOGGLE(bEnableMasterReveal);
+	HB_TOGGLE(bEnableMasterDetection);
+	HB_TOGGLE(bEnableSeizure);
+	HB_TOGGLE(bRequireActiveRevealForSeizure);
+	HB_TOGGLE(bEnableSpiritForm);
+	HB_TOGGLE(bEnableSpiritHunt);
+	HB_TOGGLE(bEnableCommandSpell);
+	HB_TOGGLE(bEnableShop);
+	HB_TOGGLE(bEnableServantQuests);
+	HB_TOGGLE(bEnableServants);
+	HB_TOGGLE(bEnableRegionBuff);
+	HB_TOGGLE(bEnableRegionShare);
+	HB_TOGGLE(bEnableInterest);
+	HB_TOGGLE(bEnableMasterRegen);
+	HB_TOGGLE(bEnableAlliance);
+	HB_TOGGLE(bAllowFixedTeams);
+	HB_TOGGLE(bEnableBotPlayers);
+	HB_TOGGLE(bEnableHardRoundCap);
+	HB_TOGGLE(bEnableAutoBattle);
+	HB_TOGGLE(bEnablePvE);
+	HB_TOGGLE(bEnablePvP);
+	HB_TOGGLE(bDestructionOuterToGrail);
+	HB_TOGGLE(bDestructionRequireGrailConnectivity);
+	HB_TOGGLE(bDestructionKeepConnectedSkeleton);
+#undef HB_TOGGLE
+	return TEXT("{") + FString::Join(Parts, TEXT(",")) + TEXT("}");
+}
+
+static void HexProvenance(FString& OutCommit, bool& bOutDirty)
+{
+	OutCommit = TEXT("unknown");
+	bOutDirty = true;
+	int32 RC = 0;
+	FString Out;
+	FString Err;
+	const FString Dir = FPaths::ProjectDir();
+	if (FPlatformProcess::ExecProcess(TEXT("git"), TEXT("rev-parse --short HEAD"), &RC, &Out, &Err, *Dir) && RC == 0)
+	{
+		Out.TrimStartAndEndInline();
+		if (Out.Len() > 0)
+		{
+			OutCommit = Out;
+		}
+	}
+	RC = 0; Out.Reset(); Err.Reset();
+	if (FPlatformProcess::ExecProcess(TEXT("git"), TEXT("status --porcelain"), &RC, &Out, &Err, *Dir) && RC == 0)
+	{
+		Out.TrimStartAndEndInline();
+		bOutDirty = Out.Len() > 0;
+	}
+}
+
 void AHexPlayerController::HexAutoGames(int32 Count, int32 Seed)
 {
+	HexAutoGamesInternal(Count, Seed, TEXT("baseline"));
+}
+
+void AHexPlayerController::HexAutoGamesDesign(int32 Count, int32 Seed, const FString& Design)
+{
+	HexAutoGamesInternal(Count, Seed, Design);
+}
+
+void AHexPlayerController::HexAutoGamesInternal(int32 Count, int32 Seed, const FString& Design)
+{
 	const FString Stamp = FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S"));
-	const FString OutPath = FPaths::ProjectDir() / FString::Printf(TEXT("TestData/results_%s.jsonl"), *Stamp);
+	const uint32 Pid = FPlatformProcess::GetCurrentProcessId();
+	const FString RunId = FString::Printf(TEXT("%s-%u"), *Stamp, Pid);
+	const FString OutPath = FPaths::ProjectDir() / FString::Printf(TEXT("TestData/results_%s.jsonl"), *RunId);
+
+	FString Commit;
+	bool bDirty = true;
+	HexProvenance(Commit, bDirty);
+
 	FString All;
 	int32 ValidGames = 0;
+	const FName ServantRotation[3] = { FName(TEXT("Servant_Saber")), FName(TEXT("Servant_Lancer")), FName(TEXT("Servant_Caster")) };
+	const bool bServantRotate = Design.Equals(TEXT("servant-rotate"), ESearchCase::IgnoreCase) || Design.Equals(TEXT("seat-mirror"), ESearchCase::IgnoreCase);
+
 	for (int32 i = 0; i < Count; ++i)
 	{
 		FHexMatch M;
 		FHexMatchStartParams P;
 		P.Seed = Seed + i;
 		P.PlayerCount = 6;
+		if (bServantRotate)
+		{
+			P.FixedServantIds.SetNum(6);
+			for (int32 SeatIdx = 0; SeatIdx < 6; ++SeatIdx)
+			{
+				P.FixedServantIds[SeatIdx] = ServantRotation[(SeatIdx + i) % 3];
+			}
+		}
 		if (!M.StartMatch(P))
 		{
 			continue;
@@ -279,28 +373,35 @@ void AHexPlayerController::HexAutoGames(int32 Count, int32 Seed)
 		const bool bOk = M.IsGameOver();
 		if (bOk && M.Result.bValidForBalance) { ++ValidGames; }
 
-		FString Line = FString::Printf(TEXT("{\"gameId\":%d,\"date\":\"%s\",\"seed\":%d,\"mode\":\"auto\",\"commit\":\"%s\",\"rounds\":%d,\"victory\":{\"type\":\"%s\",\"winnerSeat\":%d},\"validForBalance\":%s,\"stuck\":%s,\"players\":["),
-			Seed + i,
+		const FString TogglesJson = HexRulesTogglesJson(M.Rules);
+		const FString DesignOut = Design.Replace(TEXT("\""), TEXT("'"));
+		FString Line = FString::Printf(TEXT("{\"gameId\":\"%s-g%d\",\"runId\":\"%s\",\"date\":\"%s\",\"seed\":%d,\"mode\":\"auto\",\"commit\":\"%s\",\"worktreeDirty\":%s,\"build\":\"Development\",\"rulesVersion\":\"v0.1\",\"design\":\"%s\",\"toggles\":%s,\"ruleOverrides\":{},\"rounds\":%d,\"victory\":{\"type\":\"%s\",\"winnerSeat\":%d,\"round\":%d},\"validForBalance\":%s,\"stuck\":%s,\"players\":["),
+			*RunId, Seed + i,
+			*RunId,
 			*FDateTime::Now().ToIso8601(),
 			Seed + i,
-			TEXT("selftest"),
+			*Commit,
+			bDirty ? TEXT("true") : TEXT("false"),
+			*DesignOut,
+			*TogglesJson,
 			M.Result.Rounds,
 			HexVictoryTypeName(M.Result.VictoryType),
 			M.Result.WinnerSeat,
-			M.Result.bValidForBalance ? TEXT("true") : TEXT("false"),
+			M.Result.Rounds,
+			(M.Result.bValidForBalance && !bStuck) ? TEXT("true") : TEXT("false"),
 			bStuck ? TEXT("true") : TEXT("false"));
 
 		for (int32 pi = 0; pi < M.Result.Players.Num(); ++pi)
 		{
 			const FHexMatchPlayerResult& PR = M.Result.Players[pi];
 			if (pi > 0) { Line += TEXT(","); }
-			Line += FString::Printf(TEXT("{\"seat\":%d,\"agent\":\"%s\",\"servant\":\"%s\",\"rank\":%d,\"wonCup\":%s,\"finalMana\":%d,\"finalLevel\":%d,\"finalHp\":%d,\"finalCharm\":%d,\"commandSpellsUsed\":%d,\"eliminatedRound\":%d}"),
-				PR.Seat, *PR.Agent, *PR.ServantId, PR.Rank, PR.bWonCup ? TEXT("true") : TEXT("false"),
+			Line += FString::Printf(TEXT("{\"seat\":%d,\"agent\":\"%s\",\"master\":\"%s\",\"servant\":\"%s\",\"rank\":%d,\"wonCup\":%s,\"finalMana\":%d,\"finalLevel\":%d,\"finalHp\":%d,\"finalCharm\":%d,\"commandSpellsUsed\":%d,\"eliminatedRound\":%d}"),
+				PR.Seat, *PR.Agent, *PR.MasterId, *PR.ServantId, PR.Rank, PR.bWonCup ? TEXT("true") : TEXT("false"),
 				PR.FinalMana, PR.FinalLevel, PR.FinalHp, PR.FinalCharm, PR.CommandSpellsUsed, PR.EliminatedRound);
 		}
 		Line += TEXT("]}\n");
 		All += Line;
 	}
 	FFileHelper::SaveStringToFile(All, *OutPath);
-	UE_LOG(LogTemp, Display, TEXT("HexAutoGames: %d games, %d valid -> %s"), Count, ValidGames, *OutPath);
+	UE_LOG(LogTemp, Display, TEXT("HexAutoGames: %d games, %d valid design=%s -> %s"), Count, ValidGames, *Design, *OutPath);
 }

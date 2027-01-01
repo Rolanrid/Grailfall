@@ -33,7 +33,12 @@ public:
 	UFUNCTION(Exec)
 	void HexAutoGames(int32 Count, int32 Seed);
 
+	/** 带夹具设计的自动对局：Design 可为 baseline / servant-rotate / seat-mirror（后两者每局每席固定轮转三名从者，各两次） */
+	UFUNCTION(Exec)
+	void HexAutoGamesDesign(int32 Count, int32 Seed, const FString& Design);
+
 private:
+	void HexAutoGamesInternal(int32 Count, int32 Seed, const FString& Design);
 	AHexGameMode* GetHexGameMode() const;
 	bool CursorToGround(FVector& OutPoint) const;
 };

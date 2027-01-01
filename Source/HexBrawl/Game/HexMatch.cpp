@@ -1,5 +1,17 @@
 #include "HexMatch.h"
 
+namespace
+{
+	/** 从者任务进度（定义在文件后部；此处的资源/事件/战斗结算会提前调用它）。 */
+	void AddQuestProgress(FHexMatch& M, int32 Seat, EHexQuestTracker Tracker, float Amount);
+	/** 三阶段开始的被动护盾/任务光环；在 P2→P3 时执行一次。 */
+	void ApplyP3StartPassives(FHexMatch& M);
+	/** 立即模拟三阶段战斗（不写回对局状态）；之后由 ApplyCombatResultNow 在 P3 结束时写回。 */
+	bool SimulateCombatForRound(FHexMatch& M);
+	/** 把已模拟的三阶段结果写回对局状态（只写一次）。 */
+	void ApplyCombatResultNow(FHexMatch& M);
+}
+
 // =============================================================================
 // 对局引擎实现（v1）
 // 设计取舍：以规则细则 §1.4 的回合顺序为骨架；内容表/地图计划先接通，效果只实现一部分。
@@ -995,6 +1007,20 @@ TSet<FHexCoord> FHexMatch::ComputeVision(int32 Seat) const
 			AddVisionSource(P.Servant.Coord, P.Servant.VisionCells, P, false);
 		}
 	}
+	for (int32 SideSeat : SideSeats)
+	{
+		if (!Players.IsValidIndex(SideSeat - 1) || Players[SideSeat - 1].bEliminated)
+		{
+			continue;
+		}
+		for (const FHexCoord& Revealed : Players[SideSeat - 1].RevealedCells)
+		{
+			if (FindTile(*this, Revealed) && !DestroyedCells.Contains(Revealed))
+			{
+				VisibleCells.Add(Revealed);
+			}
+		}
+	}
 	return VisibleCells;
 }
 
@@ -1571,6 +1597,11 @@ namespace
 	{
 		for (const FHexEffectDef& E : Item.Effects)
 		{
+			if (E.Type == EHexEffectType::OnKillGainMagic)
+			{
+				U.OnKillGainMagic += static_cast<float>(E.IntA);
+				continue;
+			}
 			if (E.Type != EHexEffectType::AddStat)
 			{
 				continue;
@@ -1602,9 +1633,16 @@ namespace
 				break;
 			case EHexStat::P1MoveFlat:
 				U.P1MoveBase += FMath::RoundToInt(E.ValueA);
+				U.P1MoveRemaining += FMath::RoundToInt(E.ValueA);
+				break;
+			case EHexStat::DamageReductionPercent:
+				U.DamageReduction = FMath::Clamp(U.DamageReduction + E.ValueA, 0.f, 0.80f);
+				break;
+			case EHexStat::DamageVsServantPercent:
+				U.DamageVsServantBonus += E.ValueA;
 				break;
 			default:
-				// 减伤、对从者增伤等 v1 未进入 HexCombat 输入，TODO（见 Doc）。
+				// 其它属性（阵营/区域/玩家级）不适用于单个武装目标。
 				break;
 			}
 		}
@@ -1614,6 +1652,11 @@ namespace
 	{
 		for (const FHexEffectDef& E : Item.Effects)
 		{
+			if (E.Type == EHexEffectType::OnKillGainMagic)
+			{
+				S.OnKillGainMagic += static_cast<float>(E.IntA);
+				continue;
+			}
 			if (E.Type != EHexEffectType::AddStat)
 			{
 				continue;
@@ -1645,6 +1688,13 @@ namespace
 				break;
 			case EHexStat::P1MoveFlat:
 				S.P1MoveBase += FMath::RoundToInt(E.ValueA);
+				S.P1MoveRemaining += FMath::RoundToInt(E.ValueA);
+				break;
+			case EHexStat::DamageReductionPercent:
+				S.DamageReduction = FMath::Clamp(S.DamageReduction + E.ValueA, 0.f, 0.80f);
+				break;
+			case EHexStat::DamageVsServantPercent:
+				S.DamageVsServantBonus += E.ValueA;
 				break;
 			default:
 				break;
@@ -2119,6 +2169,7 @@ namespace
 			Tile->EventType = EHexEventType::None;
 			M.HighResourceCells.Remove(Coord);
 			M.Log(FString::Printf(TEXT("座位%d 触发%s资源格 +%d 魔力"), Seat, bHigh ? TEXT("高级") : TEXT(""), Magic));
+			AddQuestProgress(M, Seat, EHexQuestTracker::ResourcesTriggeredByOwner, 1.f);
 			return;
 		}
 
@@ -2147,6 +2198,7 @@ namespace
 			P->PendingEvent.Coord = Coord;
 			P->PendingEvent.TimeRemaining = 10.f;
 			M.Log(FString::Printf(TEXT("座位%d 触发事件 %s"), Seat, *EventId.ToString()));
+			AddQuestProgress(M, Seat, EHexQuestTracker::EventsTriggeredByOwner, 1.f);
 		}
 	}
 
@@ -2410,9 +2462,13 @@ namespace
 		CU.Position = HexToCombatPos(U.Coord);
 		CU.HP = FMath::Max(0.f, U.HP);
 		CU.MaxHP = FMath::Max(1.f, U.MaxHP);
-		CU.ATK = U.ATK;
+		CU.ATK = U.ATK * U.P3AttackMultiplier;
 		CU.Range = static_cast<float>(U.RangeCells);
 		CU.MoveSpeed = U.MoveSpeed;
+		CU.AttackInterval = U.AttackInterval;
+		CU.Shield = U.Shield;
+		CU.DamageReduction = U.DamageReduction;
+		CU.DamageVsServantBonus = U.DamageVsServantBonus;
 		int32 Vision = U.VisionCells;
 		if (M.Rules.bEnableRegionBuff)
 		{
@@ -2441,11 +2497,37 @@ namespace
 		CU.Position = HexToCombatPos(S.Coord);
 		CU.HP = FMath::Max(0.f, S.State.HP);
 		CU.MaxHP = FMath::Max(1.f, S.State.MaxHP);
-		CU.ATK = S.ATK;
+		CU.ATK = S.ATK * S.P3AttackMultiplier * (S.bForcedThisRound ? 1.3f : 1.f);
 		CU.Range = static_cast<float>(S.RangeCells);
 		CU.MoveSpeed = S.MoveSpeed;
+		CU.AttackInterval = S.AttackInterval * (S.bForcedThisRound ? 0.8f : 1.f);
+		CU.Shield = S.Shield;
+		CU.DamageReduction = FMath::Clamp(S.DamageReduction + (S.bForcedThisRound ? 0.2f : 0.f), 0.f, 0.8f);
+		CU.DamageVsServantBonus = S.DamageVsServantBonus;
+		CU.ForcedTargetUnitId = S.bForcedThisRound ? S.ForceTargetUid : INDEX_NONE;
 		CU.VisionRadius = static_cast<float>(ServantVisionBaseForCombat(M, P, S, S.Coord, false));
 		CU.HeightLayer = HeightAt(M, S.Coord);
+		if (const FHexServantDef* Def = FindServantDef(S.DefId))
+		{
+			for (const FHexSkillDef& PassiveSkill : Def->Skills)
+			{
+				if (!PassiveSkill.bPassive)
+				{
+					continue;
+				}
+				for (const FHexEffectDef& Effect : PassiveSkill.Effects)
+				{
+					if (Effect.Type == EHexEffectType::PassiveFirstHitDamageReduction)
+					{
+						CU.FirstHitDamageReduction += Effect.ValueA;
+					}
+					else if (Effect.Type == EHexEffectType::PassiveFirstAttackMultiplier)
+					{
+						CU.FirstAttackMultiplier *= Effect.ValueA;
+					}
+				}
+			}
+		}
 		In.Units.Add(CU);
 	}
 
@@ -2462,6 +2544,8 @@ namespace
 		CU.ATK = 0.f;
 		CU.Range = 0.f;
 		CU.MoveSpeed = 0.f;
+		CU.Shield = P.MasterShield;
+		CU.DamageReduction = FMath::Clamp(P.MasterDamageReduction, 0.f, 0.8f);
 		int32 Vision = M.Rules.MasterVision;
 		if (M.Rules.bEnableRegionBuff)
 		{
@@ -2481,7 +2565,21 @@ namespace
 		}
 		CU.VisionRadius = static_cast<float>(FMath::Max(0, Vision));
 		CU.HeightLayer = HeightAt(M, P.MasterCoord);
-		CU.bHiddenFromEnemies = M.Rules.bEnableMasterReveal && !P.bActivelyExposed;
+		CU.bHiddenFromEnemies = false;
+		uint32 Mask = 0;
+		for (int32 ObserverSeat = 1; ObserverSeat <= M.PlayerCount; ++ObserverSeat)
+		{
+			if (M.Players.IsValidIndex(ObserverSeat - 1) && !M.Players[ObserverSeat - 1].bEliminated
+				&& PlayerKnowsSeat(M.Players[ObserverSeat - 1], P.Seat))
+			{
+				Mask |= (uint32(1) << static_cast<uint32>(ObserverSeat - 1));
+			}
+		}
+		if (P.bActivelyExposed || !M.Rules.bEnableMasterReveal)
+		{
+			Mask |= (uint32(1) << 31);
+		}
+		CU.TargetableByMask = Mask;
 		In.Units.Add(CU);
 	}
 
@@ -2492,12 +2590,14 @@ namespace
 		CU.OwnerPlayerId = 0;
 		CU.FactionId = 0;
 		CU.Kind = EHexCombatUnitKind::Regular;
+		CU.bIsElite = true;
 		CU.Position = HexToCombatPos(E.Coord);
 		CU.HP = FMath::Max(0.f, E.HP);
 		CU.MaxHP = FMath::Max(1.f, E.MaxHP);
 		CU.ATK = E.ATK;
 		CU.Range = static_cast<float>(E.RangeCells);
 		CU.MoveSpeed = E.MoveSpeed;
+		CU.AttackInterval = E.AttackInterval;
 		CU.VisionRadius = static_cast<float>(FMath::Max(0, E.VisionCells));
 		CU.HeightLayer = HeightAt(M, E.Coord);
 		In.Units.Add(CU);
@@ -2558,6 +2658,11 @@ namespace
 				{
 					GainExp(M, ActorOwner, 2);
 				}
+			}
+			if (ActorResult->Kind == EHexCombatUnitKind::Servant
+				&& (TargetResult->Kind == EHexCombatUnitKind::Regular || TargetResult->Kind == EHexCombatUnitKind::Servant))
+			{
+				AddQuestProgress(M, ActorOwner, EHexQuestTracker::KillsByServant, 1.f);
 			}
 		}
 
@@ -2705,15 +2810,22 @@ namespace
 		Settings.bAutoTargetSpiritFormServants = false;
 		Settings.bShuffleActivationOrder = true;
 		Settings.bRecordEvents = true;
+		Settings.bUseFactionVisionUnion = true;
+		Settings.bRuleTargeting = true;
+		Settings.bPreferSameClass = true;
+		Settings.bUseKnowledgeMaskForMasters = true;
+		Settings.bKeepTargetUntilInvalid = true;
+		Settings.bEndWhenOneSideRemains = true;
 		return Settings;
 	}
 
-	void RunCombatForRound(FHexMatch& M)
+	bool SimulateCombatForRound(FHexMatch& M)
 	{
+		M.bCombatSimulatedThisRound = false;
 		if (!M.Rules.bEnableAutoBattle)
 		{
 			M.Log(TEXT("bEnableAutoBattle=false：跳过三阶段战斗模拟"));
-			return;
+			return false;
 		}
 		FHexCombatInput In;
 		In.Settings = MakeCombatSettings(M);
@@ -2744,6 +2856,7 @@ namespace
 				FHexCombatSideCommand Cmd;
 				Cmd.PlayerId = P.Seat;
 				Cmd.PreferredEnemyPlayerId = P.PreferredEnemySeat;
+				Cmd.TargetPriority = static_cast<EHexCombatTargetPriority>(P.AttackPriority);
 				In.Commands.Add(Cmd);
 			}
 		}
@@ -2759,13 +2872,68 @@ namespace
 		}
 		if (In.Units.Num() == 0)
 		{
-			return;
+			return false;
 		}
 		// 只有精英 + 关闭 PvE 的情况已排除；若只有一个阵营，战斗也只是空转。
 		const FHexCombatResult CombatResult = HexCombat::ExecuteBattle(In);
 		M.LastCombatResult = CombatResult;
-		SyncCombatResult(M, CombatResult);
-		M.Log(FString::Printf(TEXT("三阶段战斗完成：%d 个参战单位，%d 条事件"), In.Units.Num(), CombatResult.Events.Num()));
+		M.bCombatSimulatedThisRound = true;
+		M.Log(FString::Printf(TEXT("三阶段战斗模拟完成：%d 个参战单位，%d 条事件，%.2fs"), In.Units.Num(), CombatResult.Events.Num(), CombatResult.ElapsedSeconds));
+		return true;
+	}
+
+	void ApplyCombatResultNow(FHexMatch& M)
+	{
+		if (M.bCombatAppliedThisRound || !M.bCombatSimulatedThisRound)
+		{
+			return;
+		}
+		SyncCombatResult(M, M.LastCombatResult);
+		M.bCombatAppliedThisRound = true;
+		M.bBattleResolvedThisRound = true;
+		M.Log(TEXT("三阶段战斗结果已写回"));
+	}
+
+	void ApplyP3StartPassives(FHexMatch& M)
+	{
+		for (FHexMatchPlayer& P : M.Players)
+		{
+			if (P.bEliminated || !P.bHasServant || P.Servant.State.bInSpiritForm || P.Servant.State.bPermanentlyDead)
+			{
+				continue;
+			}
+			const FHexServantDef* Def = FindServantDef(P.Servant.DefId);
+			if (Def)
+			{
+				for (int32 SkillIndex = 0; SkillIndex < Def->Skills.Num() && SkillIndex <= 2; ++SkillIndex)
+				{
+					const FHexSkillDef& Skill = Def->Skills[SkillIndex];
+					for (const FHexEffectDef& Effect : Skill.Effects)
+					{
+						if (Effect.Type == EHexEffectType::PassiveShieldMasterAtP3)
+						{
+							const int32 ShieldRange = P.Servant.SkillShieldRangeOverride[SkillIndex] > 0
+								? P.Servant.SkillShieldRangeOverride[SkillIndex] : Effect.IntA;
+							const int32 ShieldAmount = P.Servant.SkillShieldAmountOverride[SkillIndex] > 0
+								? P.Servant.SkillShieldAmountOverride[SkillIndex] : Effect.IntB;
+							if (HexMap::Distance(P.MasterCoord, P.Servant.Coord) <= ShieldRange)
+							{
+								P.MasterShield += ShieldAmount;
+								M.Log(FString::Printf(TEXT("座位%d 的从者被动给御主 +%d 护盾（%d 格内）"),
+									P.Seat, ShieldAmount, ShieldRange));
+							}
+						}
+					}
+				}
+			}
+			if (P.Servant.MasterAuraReduction > 0.f && P.Servant.MasterAuraRange > 0
+				&& HexMap::Distance(P.MasterCoord, P.Servant.Coord) <= P.Servant.MasterAuraRange)
+			{
+				P.MasterDamageReduction = FMath::Clamp(P.MasterDamageReduction + P.Servant.MasterAuraReduction, 0.f, 0.80f);
+				M.Log(FString::Printf(TEXT("座位%d 的从者守护光环：御主本回合受伤 -%d%%"),
+					P.Seat, FMath::RoundToInt(P.Servant.MasterAuraReduction * 100.f)));
+			}
+		}
 	}
 
 	void ApplyAirdropForRound(FHexMatch& M, int32 Round)
@@ -3010,6 +3178,14 @@ namespace
 				}
 			}
 		}
+		for (FHexMatchPlayer& P : M.Players)
+		{
+			if (!P.bEliminated && P.bHasServant && !P.Servant.State.bInSpiritForm && !P.Servant.State.bPermanentlyDead
+				&& HexMap::Distance(P.MasterCoord, P.Servant.Coord) <= 2)
+			{
+				AddQuestProgress(M, P.Seat, EHexQuestTracker::EscortRounds, 1.f);
+			}
+		}
 		for (FHexMatchServant& S : M.UnownedServants)
 		{
 			for (int32 i = 0; i < 3; ++i)
@@ -3135,6 +3311,8 @@ bool FHexMatch::BeginRound(int32 RoundNumber)
 
 	Round = RoundNumber;
 	bBattleResolvedThisRound = false;
+	bCombatSimulatedThisRound = false;
+	bCombatAppliedThisRound = false;
 
 	// 回合标记与 P1 移动力（区域加成按 P1 开始时所在区域）。
 	for (FHexMatchPlayer& P : Players)
@@ -3146,6 +3324,22 @@ bool FHexMatch::BeginRound(int32 RoundNumber)
 		P.AttackPriority = EHexMatchAttackPriority::Nearest;
 		P.PreferredEnemySeat = 0;
 		P.bMasterMovedThisRound = false;
+		// 上一回合的临时护盾、揭示、P3 攻击修正、令咒强制在回合开始时清空。
+		P.MasterShield = 0.f;
+		P.MasterDamageReduction = 0.f;
+		P.RevealedCells.Reset();
+		for (FHexMatchUnit& Unit : P.Units)
+		{
+			Unit.Shield = 0.f;
+			Unit.P3AttackMultiplier = 1.f;
+		}
+		if (P.bHasServant)
+		{
+			P.Servant.Shield = 0.f;
+			P.Servant.P3AttackMultiplier = 1.f;
+			P.Servant.bForcedThisRound = false;
+			P.Servant.ForceTargetUid = INDEX_NONE;
+		}
 		if (P.bEliminated)
 		{
 			P.MasterMoveRemaining = 0;
@@ -3332,17 +3526,30 @@ bool FHexMatch::AdvancePhase()
 			P.bReady = false;
 		}
 		bBattleResolvedThisRound = false;
+		bCombatSimulatedThisRound = false;
+		bCombatAppliedThisRound = false;
+		// 三阶段开始被动（星之壁、守护光环）在快照前生效。
+		ApplyP3StartPassives(*this);
+		if (SimulateCombatForRound(*this))
+		{
+			const float Elapsed = LastCombatResult.ElapsedSeconds;
+			if (Elapsed >= 0.f && Elapsed < RemainingSeconds)
+			{
+				RemainingSeconds = Elapsed;
+			}
+		}
 		Log(FString::Printf(TEXT("进入 R%d 三阶段（%.1fs）"), Round, RemainingSeconds));
 		return true;
 	}
 	if (Phase == EHexMatchPhase::P3)
 	{
 		ResolveAllPendingEvents(*this);
-		if (!bBattleResolvedThisRound)
+		if (!bCombatSimulatedThisRound)
 		{
-			RunCombatForRound(*this);
-			bBattleResolvedThisRound = true;
+			SimulateCombatForRound(*this);
 		}
+		ApplyCombatResultNow(*this);
+		bBattleResolvedThisRound = true;
 		if (CheckVictory(*this))
 		{
 			return true;
@@ -3623,6 +3830,7 @@ bool FHexMatch::SetMoveIntent(int32 Seat, int32 UnitUid, FHexCoord Target)
 			TriggerOnEnter(*this, Seat, Step);
 		}
 		S.P1MoveRemaining -= Path.Num();
+		AddQuestProgress(*this, Seat, EHexQuestTracker::MovedCells, static_cast<float>(Path.Num()));
 		Log(FString::Printf(TEXT("座位%d 从者 %s 移动到 (%d,%d)"), Seat, *S.DefId.ToString(), Target.Q, Target.R));
 		UpdateDetection(*this);
 		return true;
@@ -4328,7 +4536,6 @@ bool FHexMatch::CommandSpellExecute(int32 Seat)
 
 bool FHexMatch::CommandSpellForce(int32 Seat, int32 TargetUnitUid)
 {
-	(void)TargetUnitUid;
 	if (!CanMovePhase(*this, EHexMatchPhase::P2, TEXT("CommandSpellForce"), Seat))
 	{
 		return false;
@@ -4338,14 +4545,26 @@ bool FHexMatch::CommandSpellForce(int32 Seat, int32 TargetUnitUid)
 	{
 		return false;
 	}
-	if (!Rules.bEnableCommandSpell || !P->bHasServant || P->Servant.State.bInSpiritForm)
+	if (!Rules.bEnableCommandSpell || !P->bHasServant || P->Servant.State.bInSpiritForm
+		|| P->Servant.State.bPermanentlyDead || P->CommandSpells <= 0)
 	{
 		Log(TEXT("CommandSpellForce 被拒绝：需要己方实体从者与可用令咒"));
 		return false;
 	}
-	// v1：攻击 +30% / 攻击间隔 -20% / 受伤 -20% 需要 HexCombat 增加每单位修正后才能实现。
-	Log(TEXT("CommandSpellForce：v1 未接入三阶段加成，本次不消耗令咒，返回失败（TODO）"));
-	return false;
+	bool bTargetValid = false;
+	if (TargetUnitUid != INDEX_NONE)
+	{
+		FEffectTargetRef Target;
+		bTargetValid = IsEffectTargetAllowed(*this, Seat, TargetUnitUid, false, Target);
+	}
+	P->CommandSpells -= 1;
+	P->CommandSpellsUsed += 1;
+	P->Servant.bForcedThisRound = true;
+	P->Servant.ForceTargetUid = bTargetValid ? TargetUnitUid : INDEX_NONE;
+	HexServantCore::ApplyLoyaltyChange(P->Servant.State, -3.f);
+	Log(FString::Printf(TEXT("座位%d 令咒·强制己方从者（攻击+30%%，攻击间隔-20%%，受伤-20%%；优先目标%s）"),
+		Seat, bTargetValid ? *FString::Printf(TEXT("#%d"), TargetUnitUid) : TEXT("无")));
+	return true;
 }
 
 bool FHexMatch::HuntSpiritServant(int32 Seat, int32 TargetServantUid)
@@ -4670,10 +4889,1309 @@ bool FHexMatch::ChoosePendingEvent(int32 Seat, int32 OptionIndex)
 	return true;
 }
 
+namespace
+{
+	// =====================================================================
+	// 内容效果解释器（v2）：主动技能 / 特殊魔法 / 从者任务奖励 / 被动
+	// =====================================================================
+
+	struct FEffectTargetRef
+	{
+		EHexMatchEntityKind Kind = EHexMatchEntityKind::None;
+		int32 Uid = INDEX_NONE;
+		int32 OwnerSeat = 0;
+		FHexCoord Coord;
+		float HP = 0.f;
+		bool bSpirit = false;
+	};
+
+	bool ResolveEffectTarget(const FHexMatch& M, int32 Uid, FEffectTargetRef& Out)
+	{
+		for (int32 Seat = 1; Seat <= M.PlayerCount; ++Seat)
+		{
+			const FHexMatchPlayer& P = M.Players[Seat - 1];
+			if (P.bEliminated)
+			{
+				continue;
+			}
+			if (P.MasterUid == Uid)
+			{
+				Out.Kind = EHexMatchEntityKind::Master;
+				Out.Uid = Uid;
+				Out.OwnerSeat = Seat;
+				Out.Coord = P.MasterCoord;
+				Out.HP = P.MasterHP;
+				return true;
+			}
+			for (const FHexMatchUnit& U : P.Units)
+			{
+				if (U.Uid == Uid)
+				{
+					if (!U.bDeployed || U.HP <= 0.f)
+					{
+						return false;
+					}
+					Out.Kind = EHexMatchEntityKind::Regular;
+					Out.Uid = Uid;
+					Out.OwnerSeat = Seat;
+					Out.Coord = U.Coord;
+					Out.HP = U.HP;
+					return true;
+				}
+			}
+			if (P.bHasServant && P.Servant.Uid == Uid)
+			{
+				if (P.Servant.State.bPermanentlyDead || P.Servant.State.HP <= 0.f)
+				{
+					return false;
+				}
+				Out.Kind = EHexMatchEntityKind::Servant;
+				Out.Uid = Uid;
+				Out.OwnerSeat = Seat;
+				Out.Coord = P.Servant.Coord;
+				Out.HP = P.Servant.State.HP;
+				Out.bSpirit = P.Servant.State.bInSpiritForm;
+				return true;
+			}
+		}
+		for (const FHexMatchElite& E : M.Elites)
+		{
+			if (E.Uid == Uid && E.bAlive)
+			{
+				Out.Kind = EHexMatchEntityKind::Elite;
+				Out.Uid = Uid;
+				Out.OwnerSeat = 0;
+				Out.Coord = E.Coord;
+				Out.HP = E.HP;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	FHexMatchUnit* FindEffectRegularUnit(FHexMatch& M, int32 Uid, int32* OutSeat = nullptr)
+	{
+		for (FHexMatchPlayer& P : M.Players)
+		{
+			for (FHexMatchUnit& U : P.Units)
+			{
+				if (U.Uid == Uid)
+				{
+					if (OutSeat) { *OutSeat = P.Seat; }
+					return &U;
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	FHexMatchServant* FindEffectOwnedServant(FHexMatch& M, int32 Uid, int32* OutSeat = nullptr)
+	{
+		for (FHexMatchPlayer& P : M.Players)
+		{
+			if (P.bHasServant && P.Servant.Uid == Uid)
+			{
+				if (OutSeat) { *OutSeat = P.Seat; }
+				return &P.Servant;
+			}
+		}
+		return nullptr;
+	}
+
+	FHexMatchElite* FindEffectElite(FHexMatch& M, int32 Uid)
+	{
+		for (FHexMatchElite& E : M.Elites)
+		{
+			if (E.Uid == Uid)
+			{
+				return &E;
+			}
+		}
+		return nullptr;
+	}
+
+	bool IsEffectEnemySeat(const FHexMatch& M, int32 SourceSeat, int32 TargetSeat)
+	{
+		if (TargetSeat <= 0)
+		{
+			return true;
+		}
+		return TargetSeat != SourceSeat && !IsAlliedSeat(M, SourceSeat, TargetSeat);
+	}
+
+	bool IsEffectTargetAllowed(const FHexMatch& M, int32 SourceSeat, int32 TargetUid, bool bAllowSpirit,
+		FEffectTargetRef& OutTarget)
+	{
+		if (!M.Players.IsValidIndex(SourceSeat - 1) || M.Players[SourceSeat - 1].bEliminated)
+		{
+			return false;
+		}
+		if (!ResolveEffectTarget(M, TargetUid, OutTarget))
+		{
+			return false;
+		}
+		if (OutTarget.Kind != EHexMatchEntityKind::Elite && !IsEffectEnemySeat(M, SourceSeat, OutTarget.OwnerSeat))
+		{
+			return false;
+		}
+		if (OutTarget.Kind == EHexMatchEntityKind::Master && !PlayerKnowsSeat(M.Players[SourceSeat - 1], OutTarget.OwnerSeat))
+		{
+			return false;
+		}
+		if (OutTarget.Kind == EHexMatchEntityKind::Servant && OutTarget.bSpirit && !bAllowSpirit)
+		{
+			return false;
+		}
+		const TSet<FHexCoord> Vision = M.ComputeVision(SourceSeat);
+		return Vision.Contains(OutTarget.Coord);
+	}
+
+	void CollectEnemyTargetsForEffect(const FHexMatch& M, int32 SourceSeat, const FHexCoord& Origin,
+		int32 RangeCells, bool bAllowSpirit, bool bUseEffectiveRange, TArray<FEffectTargetRef>& OutTargets)
+	{
+		TArray<int32> CandidateUids;
+		for (const FHexMatchPlayer& P : M.Players)
+		{
+			if (P.bEliminated)
+			{
+				continue;
+			}
+			CandidateUids.Add(P.MasterUid);
+			for (const FHexMatchUnit& U : P.Units)
+			{
+				if (U.bDeployed)
+				{
+					CandidateUids.Add(U.Uid);
+				}
+			}
+			if (P.bHasServant)
+			{
+				CandidateUids.Add(P.Servant.Uid);
+			}
+		}
+		for (const FHexMatchElite& E : M.Elites)
+		{
+			if (E.bAlive)
+			{
+				CandidateUids.Add(E.Uid);
+			}
+		}
+
+		TSet<int32> Seen;
+		for (int32 CandidateUid : CandidateUids)
+		{
+			if (Seen.Contains(CandidateUid))
+			{
+				continue;
+			}
+			Seen.Add(CandidateUid);
+			FEffectTargetRef Target;
+			if (!IsEffectTargetAllowed(M, SourceSeat, CandidateUid, bAllowSpirit, Target))
+			{
+				continue;
+			}
+			const int32 Distance = HexMap::Distance(Origin, Target.Coord);
+			const int32 Allowed = bUseEffectiveRange ? EffectiveRangeCells(M, Origin, Target.Coord, RangeCells) : RangeCells;
+			if (Distance <= Allowed)
+			{
+				OutTargets.Add(Target);
+			}
+		}
+	}
+
+	int32 EffectTargetKindPriority(const FEffectTargetRef& T, bool bSplashOrder)
+	{
+		if (T.Kind == EHexMatchEntityKind::Elite)
+		{
+			return 3;
+		}
+		if (bSplashOrder)
+		{
+			if (T.Kind == EHexMatchEntityKind::Servant) { return 0; }
+			if (T.Kind == EHexMatchEntityKind::Regular) { return 1; }
+			return 2; // Master
+		}
+		if (T.Kind == EHexMatchEntityKind::Servant) { return 0; }
+		if (T.Kind == EHexMatchEntityKind::Master) { return 1; }
+		return 2; // Regular
+	}
+
+	void SortEffectTargets(TArray<FEffectTargetRef>& Targets, const FHexCoord& Origin, bool bSplashOrder)
+	{
+		Targets.Sort([&](const FEffectTargetRef& A, const FEffectTargetRef& B)
+		{
+			const int32 PriorityA = EffectTargetKindPriority(A, bSplashOrder);
+			const int32 PriorityB = EffectTargetKindPriority(B, bSplashOrder);
+			if (bSplashOrder)
+			{
+				if (PriorityA != PriorityB) { return PriorityA < PriorityB; }
+				if (A.HP != B.HP) { return A.HP < B.HP; }
+				if (A.OwnerSeat != B.OwnerSeat) { return A.OwnerSeat < B.OwnerSeat; }
+				return A.Uid < B.Uid;
+			}
+			const int32 DistA = HexMap::Distance(Origin, A.Coord);
+			const int32 DistB = HexMap::Distance(Origin, B.Coord);
+			if (DistA != DistB) { return DistA < DistB; }
+			if (PriorityA != PriorityB) { return PriorityA < PriorityB; }
+			if (A.HP != B.HP) { return A.HP < B.HP; }
+			if (A.OwnerSeat != B.OwnerSeat) { return A.OwnerSeat < B.OwnerSeat; }
+			return A.Uid < B.Uid;
+		});
+	}
+
+	int32 MaxTargetsFromEffects(const TArray<FHexEffectDef>& Effects)
+	{
+		int32 MaxTargets = 1;
+		for (const FHexEffectDef& Effect : Effects)
+		{
+			if (Effect.Type == EHexEffectType::DamageMultipleAtk || Effect.Type == EHexEffectType::DamageMultipleFlat)
+			{
+				MaxTargets = FMath::Max(MaxTargets, Effect.IntA);
+			}
+		}
+		return FMath::Max(1, MaxTargets);
+	}
+
+	bool SkillHasEffect(const FHexSkillDef& Skill, EHexEffectType Type)
+	{
+		for (const FHexEffectDef& Effect : Skill.Effects)
+		{
+			if (Effect.Type == Type)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	struct FMatchEffectContext
+	{
+		int32 OwnerSeat = 0;
+		FHexMatchServant* SourceServant = nullptr;
+		int32 SourceServantUid = INDEX_NONE;
+		float SourceATK = 0.f;
+		const FHexSkillDef* Skill = nullptr;
+		int32 SkillIndex = INDEX_NONE;
+		bool bFromSpell = false;
+		bool bP2Skill = false;
+		bool bAllowSpiritTarget = false;
+		TArray<int32> TargetUids;
+		FHexCoord TargetCoord;
+		int32 Hits = 0;
+		int32 Kills = 0;
+		float ActualDamage = 0.f;
+		int32 MovedCells = 0;
+	};
+
+	float ApplyDamageReduction(float Amount, float Reduction)
+	{
+		if (Amount <= 0.f || Reduction <= 0.f)
+		{
+			return Amount;
+		}
+		const float Factor = 1.f - FMath::Clamp(Reduction, 0.f, 0.80f);
+		const float Reduced = static_cast<float>(FMath::RoundToInt(Amount * Factor));
+		return FMath::Max(1.f, Reduced);
+	}
+
+	float AbsorbShield(float& Shield, float Amount)
+	{
+		if (Amount <= 0.f || Shield <= 0.f)
+		{
+			return Amount;
+		}
+		const float Absorbed = FMath::Min(Shield, Amount);
+		Shield -= Absorbed;
+		return Amount - Absorbed;
+	}
+
+	/**
+	 * 对单个目标结算一次 P1/P2 效果伤害。返回实际 HP 伤害；并累计上下文 Hits/ActualDamage/Kills。
+	 * 注意：目标为御主时，最后把该御主的出局交给 EliminateMaster 处理（多目标效果应先结算非御主）。
+	 */
+	float DamageEntityForEffect(FHexMatch& M, FMatchEffectContext& Ctx, int32 TargetUid, float RawDamage)
+	{
+		if (RawDamage <= 0.f || !M.Players.IsValidIndex(Ctx.OwnerSeat - 1) || M.Players[Ctx.OwnerSeat - 1].bEliminated)
+		{
+			return 0.f;
+		}
+		FEffectTargetRef Target;
+		if (!ResolveEffectTarget(M, TargetUid, Target))
+		{
+			return 0.f;
+		}
+		if (Target.Kind != EHexMatchEntityKind::Elite && !IsEffectEnemySeat(M, Ctx.OwnerSeat, Target.OwnerSeat))
+		{
+			return 0.f;
+		}
+
+		FHexMatchPlayer& Source = M.Players[Ctx.OwnerSeat - 1];
+		float ActualHP = 0.f;
+		++Ctx.Hits;
+
+		if (Target.Kind == EHexMatchEntityKind::Regular)
+		{
+			FHexMatchUnit* U = FindEffectRegularUnit(M, TargetUid);
+			if (!U || !U->bDeployed)
+			{
+				return 0.f;
+			}
+			float Damage = ApplyDamageReduction(RawDamage, U->DamageReduction);
+			Damage = AbsorbShield(U->Shield, Damage);
+			if (Damage > 0.f)
+			{
+				ActualHP = FMath::Min(Damage, U->HP);
+				U->HP -= ActualHP;
+			}
+			if (U->HP <= 0.f)
+			{
+				const int32 TargetOwner = Target.OwnerSeat;
+				FHexMatchPlayer& Owner = M.Players[TargetOwner - 1];
+				Owner.Units.RemoveAll([TargetUid](const FHexMatchUnit& X) { return X.Uid == TargetUid; });
+				Source.Mana += 1;
+				GainExp(M, Ctx.OwnerSeat, 1);
+				++Ctx.Kills;
+				M.Log(FString::Printf(TEXT("座位%d 的效果击败座位%d 的常规弈子：+1魔力 +1经验"), Ctx.OwnerSeat, TargetOwner));
+			}
+		}
+		else if (Target.Kind == EHexMatchEntityKind::Servant)
+		{
+			int32 TargetOwner = 0;
+			FHexMatchPlayer* Owner = nullptr;
+			for (FHexMatchPlayer& P : M.Players)
+			{
+				if (P.bHasServant && P.Servant.Uid == TargetUid)
+				{
+					TargetOwner = P.Seat;
+					Owner = &P;
+					break;
+				}
+			}
+			if (!Owner)
+			{
+				return 0.f;
+			}
+			const bool bWasSpirit = Owner->Servant.State.bInSpiritForm;
+			float Damage = ApplyDamageReduction(RawDamage, Owner->Servant.DamageReduction);
+			Damage = AbsorbShield(Owner->Servant.Shield, Damage);
+			if (Damage > 0.f)
+			{
+				ActualHP = FMath::Min(Damage, Owner->Servant.State.HP);
+				DamageOwnedServant(M, *Owner, Damage, false);
+			}
+			const bool bNowSpirit = Owner->bHasServant && Owner->Servant.State.bInSpiritForm && !bWasSpirit;
+			const bool bNowPermanent = Owner->bHasServant && Owner->Servant.State.bPermanentlyDead && !bWasSpirit;
+			if (bNowSpirit)
+			{
+				++Ctx.Kills;
+				Source.Mana += 3;
+				GainExp(M, Ctx.OwnerSeat, 3);
+				AddCharm(Source, 2);
+				M.Log(FString::Printf(TEXT("座位%d 的效果使敌方从者进入灵体化：+3魔力 +3经验 +2魅力"), Ctx.OwnerSeat));
+			}
+			else if (bNowPermanent || !Owner->bHasServant)
+			{
+				++Ctx.Kills;
+				GainExp(M, Ctx.OwnerSeat, 2);
+				M.Log(FString::Printf(TEXT("座位%d 的效果永久击杀敌方从者：+2经验"), Ctx.OwnerSeat));
+			}
+		}
+		else if (Target.Kind == EHexMatchEntityKind::Master)
+		{
+			FHexMatchPlayer* Owner = M.GetPlayer(Target.OwnerSeat);
+			if (!Owner || Owner->bEliminated)
+			{
+				return 0.f;
+			}
+			float Damage = ApplyDamageReduction(RawDamage, Owner->MasterDamageReduction);
+			Damage = AbsorbShield(Owner->MasterShield, Damage);
+			if (Damage > 0.f)
+			{
+				ActualHP = FMath::Min(Damage, Owner->MasterHP);
+				Owner->MasterHP -= ActualHP;
+			}
+			if (Owner->MasterHP <= 0.f)
+			{
+				EliminateMaster(M, Target.OwnerSeat, Ctx.OwnerSeat, false);
+			}
+		}
+		else if (Target.Kind == EHexMatchEntityKind::Elite)
+		{
+			FHexMatchElite* E = FindEffectElite(M, TargetUid);
+			if (!E || !E->bAlive)
+			{
+				return 0.f;
+			}
+			ActualHP = FMath::Min(RawDamage, E->HP);
+			E->HP -= ActualHP;
+			if (E->HP <= 0.f)
+			{
+				E->bAlive = false;
+				Source.Mana += E->RewardMagic;
+				GainExp(M, Ctx.OwnerSeat, E->RewardExp);
+				M.Log(FString::Printf(TEXT("座位%d 的效果击败精英 %s：+%d魔力 +%d经验"),
+					Ctx.OwnerSeat, *E->DefId.ToString(), E->RewardMagic, E->RewardExp));
+			}
+		}
+
+		Ctx.ActualDamage += ActualHP;
+		return ActualHP;
+	}
+
+	// ---------- 属性 / 技能修改 ----------
+
+	void ApplyStatToServant(FHexMatchServant& S, const FHexEffectDef& Effect)
+	{
+		const float V = Effect.ValueA;
+		switch (Effect.Stat)
+		{
+		case EHexStat::MaxHPFlat:
+			S.State.MaxHP += V; S.State.HP += V; break;
+		case EHexStat::MaxHPPercent:
+		{
+			const float Add = S.State.MaxHP * V;
+			S.State.MaxHP += Add; S.State.HP += Add;
+			break;
+		}
+		case EHexStat::AttackFlat:
+			S.ATK += V; break;
+		case EHexStat::AttackPercent:
+			S.ATK *= (1.f + V); break;
+		case EHexStat::VisionFlat:
+			S.VisionCells += FMath::RoundToInt(V); break;
+		case EHexStat::MoveSpeedFlat:
+			S.MoveSpeed += V; break;
+		case EHexStat::P1MoveFlat:
+			S.P1MoveBase += FMath::RoundToInt(V);
+			S.P1MoveRemaining += FMath::RoundToInt(V);
+			break;
+		case EHexStat::DamageReductionPercent:
+			S.DamageReduction = FMath::Clamp(S.DamageReduction + V, 0.f, 0.80f); break;
+		case EHexStat::DamageVsServantPercent:
+			S.DamageVsServantBonus += V; break;
+		default:
+			break;
+		}
+		S.State.HP = FMath::Clamp(S.State.HP, 1.f, S.State.MaxHP);
+	}
+
+	void ApplyStatToUnit(FHexMatchUnit& U, const FHexEffectDef& Effect)
+	{
+		const float V = Effect.ValueA;
+		switch (Effect.Stat)
+		{
+		case EHexStat::MaxHPFlat:
+			U.MaxHP += V; U.HP += V; break;
+		case EHexStat::MaxHPPercent:
+		{
+			const float Add = U.MaxHP * V;
+			U.MaxHP += Add; U.HP += Add;
+			break;
+		}
+		case EHexStat::AttackFlat:
+			U.ATK += V; break;
+		case EHexStat::AttackPercent:
+			U.ATK *= (1.f + V); break;
+		case EHexStat::VisionFlat:
+			U.VisionCells += FMath::RoundToInt(V); break;
+		case EHexStat::MoveSpeedFlat:
+			U.MoveSpeed += V; break;
+		case EHexStat::P1MoveFlat:
+			U.P1MoveBase += FMath::RoundToInt(V);
+			U.P1MoveRemaining += FMath::RoundToInt(V);
+			break;
+		case EHexStat::DamageReductionPercent:
+			U.DamageReduction = FMath::Clamp(U.DamageReduction + V, 0.f, 0.80f); break;
+		case EHexStat::DamageVsServantPercent:
+			U.DamageVsServantBonus += V; break;
+		default:
+			break;
+		}
+		U.HP = FMath::Clamp(U.HP, 1.f, U.MaxHP);
+	}
+
+	void ApplyStatEffect(FHexMatch& M, FMatchEffectContext& Ctx, const FHexEffectDef& Effect)
+	{
+		FHexMatchPlayer* P = M.GetPlayer(Ctx.OwnerSeat);
+		if (!P)
+		{
+			return;
+		}
+		switch (Effect.Scope)
+		{
+		case EHexStatScope::ThisServant:
+			if (Ctx.SourceServant)
+			{
+				ApplyStatToServant(*Ctx.SourceServant, Effect);
+			}
+			break;
+		case EHexStatScope::EquippedUnit:
+			if (Ctx.SourceServant)
+			{
+				ApplyStatToServant(*Ctx.SourceServant, Effect);
+			}
+			break;
+		case EHexStatScope::Master:
+			switch (Effect.Stat)
+			{
+			case EHexStat::MaxHPFlat:
+				P->MasterMaxHP += Effect.ValueA; P->MasterHP += Effect.ValueA; break;
+			case EHexStat::MaxHPPercent:
+				P->MasterMaxHP *= (1.f + Effect.ValueA); break;
+			case EHexStat::DamageReductionPercent:
+				P->MasterDamageReduction = FMath::Clamp(P->MasterDamageReduction + Effect.ValueA, 0.f, 0.80f); break;
+			default:
+				break;
+			}
+			break;
+		case EHexStatScope::OwnRegularUnits:
+			for (FHexMatchUnit& U : P->Units)
+			{
+				ApplyStatToUnit(U, Effect);
+			}
+			break;
+		case EHexStatScope::OwnNonMasterUnits:
+			for (FHexMatchUnit& U : P->Units)
+			{
+				ApplyStatToUnit(U, Effect);
+			}
+			if (P->bHasServant)
+			{
+				ApplyStatToServant(P->Servant, Effect);
+			}
+			break;
+		case EHexStatScope::OwnServants:
+			if (P->bHasServant)
+			{
+				ApplyStatToServant(P->Servant, Effect);
+			}
+			break;
+		case EHexStatScope::OwnAllUnits:
+			for (FHexMatchUnit& U : P->Units) { ApplyStatToUnit(U, Effect); }
+			if (P->bHasServant) { ApplyStatToServant(P->Servant, Effect); }
+			break;
+		default:
+			break;
+		}
+	}
+
+	void ApplyModifySkillEffect(FHexMatchServant& S, const FHexEffectDef& Effect)
+	{
+		const FHexServantDef* Def = FindServantDef(S.DefId);
+		if (!Def)
+		{
+			return;
+		}
+		int32 Index = INDEX_NONE;
+		for (int32 i = 0; i < Def->Skills.Num(); ++i)
+		{
+			if (Def->Skills[i].Id == Effect.RefId)
+			{
+				Index = i;
+				break;
+			}
+		}
+		if (Index < 0 || Index > 2)
+		{
+			return;
+		}
+		switch (Effect.SkillMod)
+		{
+		case EHexSkillMod::DamageCoefSet: S.SkillDamageCoefOverride[Index] = Effect.ValueA; break;
+		case EHexSkillMod::RangeAdd: S.SkillRangeAdd[Index] += Effect.IntA; break;
+		case EHexSkillMod::CooldownAdd: S.SkillCooldownAdd[Index] += Effect.IntA; break;
+		case EHexSkillMod::SplashCountAdd: S.SkillSplashCountAdd[Index] += Effect.IntA; break;
+		case EHexSkillMod::SplashCoefSet: S.SkillSplashCoefOverride[Index] = Effect.ValueA; break;
+		case EHexSkillMod::VsServantDamagePercentAdd: S.SkillVsServantBonus[Index] += Effect.ValueA; break;
+		case EHexSkillMod::ShieldAmountSet: S.SkillShieldAmountOverride[Index] = Effect.IntA; break;
+		case EHexSkillMod::ShieldRangeSet: S.SkillShieldRangeOverride[Index] = Effect.IntA; break;
+		default: break;
+		}
+	}
+
+	// ---------- 任务 ----------
+
+	void ApplyRewardEffectList(FHexMatch& M, FMatchEffectContext& Ctx, const TArray<FHexEffectDef>& Effects)
+	{
+		for (const FHexEffectDef& Effect : Effects)
+		{
+			switch (Effect.Type)
+			{
+			case EHexEffectType::SetServantLoyalty:
+				if (Ctx.SourceServant)
+				{
+					Ctx.SourceServant->State.Loyalty = static_cast<float>(FMath::Clamp(Effect.IntA, 0, 100));
+				}
+				break;
+			case EHexEffectType::AddStat:
+				ApplyStatEffect(M, Ctx, Effect);
+				break;
+			case EHexEffectType::ModifySkill:
+				if (Ctx.SourceServant)
+				{
+					ApplyModifySkillEffect(*Ctx.SourceServant, Effect);
+				}
+				break;
+			case EHexEffectType::GrantMasterAuraDamageReduction:
+				if (Ctx.SourceServant)
+				{
+					Ctx.SourceServant->MasterAuraRange = Effect.IntA;
+					Ctx.SourceServant->MasterAuraReduction = Effect.ValueA;
+				}
+				break;
+			case EHexEffectType::GainMagic:
+				if (M.Players.IsValidIndex(Ctx.OwnerSeat - 1))
+				{
+					M.Players[Ctx.OwnerSeat - 1].Mana += Effect.IntA;
+				}
+				break;
+			case EHexEffectType::GainExp:
+				GainExp(M, Ctx.OwnerSeat, Effect.IntA);
+				break;
+			case EHexEffectType::GainCharm:
+				if (M.Players.IsValidIndex(Ctx.OwnerSeat - 1))
+				{
+					AddCharm(M.Players[Ctx.OwnerSeat - 1], Effect.IntA);
+				}
+				break;
+			default:
+				break;
+			}
+		}
+	}
+
+	FHexQuestDef const* FindServantQuest(const FHexMatchServant& S)
+	{
+		if (!S.QuestDefId.IsNone())
+		{
+			if (const FHexServantDef* Def = FindServantDef(S.DefId))
+			{
+				for (const FHexQuestDef& Q : Def->Quests)
+				{
+					if (Q.Id == S.QuestDefId)
+					{
+						return &Q;
+					}
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	void AddQuestProgress(FHexMatch& M, int32 Seat, EHexQuestTracker Tracker, float Amount)
+	{
+		if (!M.Rules.bEnableServantQuests || Tracker == EHexQuestTracker::None || Amount == 0.f)
+		{
+			return;
+		}
+		FHexMatchPlayer* P = M.GetPlayer(Seat);
+		if (!P || P->bEliminated || !P->bHasServant || P->Servant.State.bPermanentlyDead || P->Servant.bQuestCompleted)
+		{
+			return;
+		}
+		const FHexQuestDef* Quest = FindServantQuest(P->Servant);
+		if (!Quest || Quest->Tracker != Tracker)
+		{
+			return;
+		}
+		const int32 Delta = FMath::RoundToInt(Amount);
+		if (Delta <= 0)
+		{
+			return;
+		}
+		P->Servant.QuestProgress = FMath::Min(Quest->TargetValue, P->Servant.QuestProgress + Delta);
+		M.Log(FString::Printf(TEXT("座位%d 从者任务 %s：%d/%d"), Seat, *Quest->Name, P->Servant.QuestProgress, Quest->TargetValue));
+		if (P->Servant.QuestProgress >= Quest->TargetValue)
+		{
+			P->Servant.bQuestCompleted = true;
+			FMatchEffectContext RewardCtx;
+			RewardCtx.OwnerSeat = Seat;
+			RewardCtx.SourceServant = &P->Servant;
+			RewardCtx.SourceServantUid = P->Servant.Uid;
+			ApplyRewardEffectList(M, RewardCtx, Quest->Rewards);
+			if (HasAugment(*P, TEXT("Aug_GrailScholar")))
+			{
+				GainExp(M, Seat, 3);
+			}
+			M.Log(FString::Printf(TEXT("座位%d 完成从者任务 %s"), Seat, *Quest->Name));
+		}
+	}
+}
+
+namespace
+{
+	void SortTargetUidsNonMasterLast(const FHexMatch& M, TArray<int32>& Uids)
+	{
+		Uids.Sort([&M](const int32& A, const int32& B)
+		{
+			FEffectTargetRef RA;
+			FEffectTargetRef RB;
+			const bool bAValid = ResolveEffectTarget(M, A, RA);
+			const bool bBValid = ResolveEffectTarget(M, B, RB);
+			const int32 TA = bAValid && RA.Kind == EHexMatchEntityKind::Master ? 1 : 0;
+			const int32 TB = bBValid && RB.Kind == EHexMatchEntityKind::Master ? 1 : 0;
+			return TA < TB;
+		});
+	}
+
+	bool BuildActiveTargetPlan(const FHexMatch& M, int32 Seat, const FHexCoord& Origin, int32 BaseRange,
+		EHexSkillTarget TargetType, int32 MaxTargets, bool bRequiresVision, bool bAllowSpirit,
+		const FHexCoord& InCoord, const TArray<int32>& InTargetUids, TArray<int32>& OutUids, FHexCoord& OutCoord, FString& OutReason)
+	{
+		OutUids.Reset();
+		OutCoord = InCoord;
+		if (!M.Players.IsValidIndex(Seat - 1) || M.Players[Seat - 1].bEliminated)
+		{
+			OutReason = TEXT("座位无效或已出局");
+			return false;
+		}
+		const TSet<FHexCoord> Vision = M.ComputeVision(Seat);
+
+		auto ValidateOneTarget = [&](int32 Uid) -> bool
+		{
+			FEffectTargetRef Target;
+			if (!IsEffectTargetAllowed(M, Seat, Uid, bAllowSpirit, Target))
+			{
+				OutReason = TEXT("目标不可见/非敌方/不可选中");
+				return false;
+			}
+			if (HexMap::Distance(Origin, Target.Coord) > EffectiveRangeCells(M, Origin, Target.Coord, BaseRange))
+			{
+				OutReason = TEXT("目标超出射程");
+				return false;
+			}
+			return true;
+		};
+
+		switch (TargetType)
+		{
+		case EHexSkillTarget::Self:
+			return true;
+		case EHexSkillTarget::Cell:
+		{
+			if (!FindTile(M, InCoord))
+			{
+				OutReason = TEXT("目标格不存在");
+				return false;
+			}
+			if (HexMap::Distance(Origin, InCoord) > EffectiveRangeCells(M, Origin, InCoord, BaseRange))
+			{
+				OutReason = TEXT("目标格超出射程");
+				return false;
+			}
+			if (bRequiresVision && !Vision.Contains(InCoord))
+			{
+				OutReason = TEXT("目标格不可见");
+				return false;
+			}
+			OutCoord = InCoord;
+			return true;
+		}
+		case EHexSkillTarget::EnemyUnit:
+		{
+			if (InTargetUids.Num() != 1)
+			{
+				OutReason = TEXT("该技能需要且只能指定一个目标");
+				return false;
+			}
+			if (!ValidateOneTarget(InTargetUids[0]))
+			{
+				return false;
+			}
+			OutUids.Add(InTargetUids[0]);
+			return true;
+		}
+		case EHexSkillTarget::EnemyUnits:
+		{
+			if (InTargetUids.Num() > MaxTargets)
+			{
+				OutReason = TEXT("目标数量超过技能上限");
+				return false;
+			}
+			if (InTargetUids.IsEmpty())
+			{
+				TArray<FEffectTargetRef> Candidates;
+				CollectEnemyTargetsForEffect(M, Seat, Origin, BaseRange, bAllowSpirit, true, Candidates);
+				SortEffectTargets(Candidates, Origin, false);
+				for (const FEffectTargetRef& Candidate : Candidates)
+				{
+					if (OutUids.Num() >= MaxTargets)
+					{
+						break;
+					}
+					OutUids.Add(Candidate.Uid);
+				}
+				if (OutUids.IsEmpty())
+				{
+					OutReason = TEXT("射程内没有可见敌方单位");
+					return false;
+				}
+			}
+			else
+			{
+				TSet<int32> Seen;
+				for (int32 Uid : InTargetUids)
+				{
+					if (Seen.Contains(Uid))
+					{
+						OutReason = TEXT("目标重复");
+						return false;
+					}
+					Seen.Add(Uid);
+					if (!ValidateOneTarget(Uid))
+					{
+						return false;
+					}
+					OutUids.Add(Uid);
+				}
+			}
+			// 多目标同时结算时先把非御主目标打掉，御主最后（规则 6.4）。
+			SortTargetUidsNonMasterLast(M, OutUids);
+			return true;
+		}
+		default:
+			return true;
+		}
+	}
+
+	bool ValidateActiveEffectsUse(const FHexMatch& M, int32 Seat, const FHexMatchServant* S,
+		const TArray<FHexEffectDef>& Effects, const TArray<int32>& TargetUids, const FHexCoord& TargetCoord, FString& OutReason)
+	{
+		const FHexMatchPlayer* P = M.GetPlayer(Seat);
+		if (!P)
+		{
+			OutReason = TEXT("座位无效");
+			return false;
+		}
+		const TSet<FHexCoord> Vision = M.ComputeVision(Seat);
+		for (const FHexEffectDef& Effect : Effects)
+		{
+			switch (Effect.Type)
+			{
+			case EHexEffectType::MoveSelfToVisibleCell:
+				if (!S)
+				{
+					OutReason = TEXT("没有可移动的从者");
+					return false;
+				}
+				if (S->bNewThisRound)
+				{
+					OutReason = TEXT("本回合新召唤的从者不能移动");
+					return false;
+				}
+				if (!FindTile(M, TargetCoord) || !IsValidPlacementCell(M, TargetCoord)
+					|| PlayerHasUnitAt(M, Seat, TargetCoord, S->Uid) || TargetCoord == S->Coord
+					|| !Vision.Contains(TargetCoord)
+					|| HexMap::Distance(S->Coord, TargetCoord) > Effect.IntA)
+				{
+					OutReason = TEXT("位移目标格不可用");
+					return false;
+				}
+				break;
+			case EHexEffectType::AddP1MoveThisRound:
+				if (S && S->bNewThisRound)
+				{
+					OutReason = TEXT("本回合新召唤的从者不能获得额外移动");
+					return false;
+				}
+				break;
+			case EHexEffectType::MoveMasterToVisibleCell:
+				if (!FindTile(M, TargetCoord) || !IsValidPlacementCell(M, TargetCoord)
+					|| PlayerHasUnitAt(M, Seat, TargetCoord, P->MasterUid) || TargetCoord == P->MasterCoord
+					|| !Vision.Contains(TargetCoord)
+					|| HexMap::Distance(P->MasterCoord, TargetCoord) > Effect.IntA)
+				{
+					OutReason = TEXT("御主位移目标格不可用");
+					return false;
+				}
+				break;
+			case EHexEffectType::RevealArea:
+				if (!FindTile(M, TargetCoord))
+				{
+					OutReason = TEXT("揭示目标格不存在");
+					return false;
+				}
+				break;
+			case EHexEffectType::KillSpiritServant:
+			{
+				if (TargetUids.IsEmpty())
+				{
+					OutReason = TEXT("没有可以击杀的灵体从者");
+					return false;
+				}
+				bool bAny = false;
+				for (int32 Uid : TargetUids)
+				{
+					FEffectTargetRef Target;
+					if (ResolveEffectTarget(M, Uid, Target) && Target.Kind == EHexMatchEntityKind::Servant && Target.bSpirit)
+					{
+						bAny = true;
+					}
+				}
+				if (!bAny)
+				{
+					OutReason = TEXT("目标不是灵体化从者");
+					return false;
+				}
+				break;
+			}
+			case EHexEffectType::DamageSingle:
+			case EHexEffectType::DamageSingleHealMaster:
+			case EHexEffectType::DamagePrimaryPlusSplash:
+				if (TargetUids.Num() != 1)
+				{
+					OutReason = TEXT("伤害技能需要且只能指定一个目标");
+					return false;
+				}
+				break;
+			case EHexEffectType::DamageMultipleAtk:
+			case EHexEffectType::DamageMultipleFlat:
+				if (TargetUids.IsEmpty() || TargetUids.Num() > Effect.IntA)
+				{
+					OutReason = TEXT("多目标伤害的目标数量不合法");
+					return false;
+				}
+				break;
+			default:
+				break;
+			}
+		}
+		return true;
+	}
+
+	int32 GetServantCooldownReduction(const FHexMatchPlayer& P)
+	{
+		int32 Reduction = 0;
+		for (const FName& AugmentId : P.Augments)
+		{
+			if (const FHexShopItemDef* Item = HexContent::FindShopItem(AugmentId))
+			{
+				for (const FHexEffectDef& Effect : Item->Effects)
+				{
+					if (Effect.Type == EHexEffectType::AddStat && Effect.Stat == EHexStat::ServantSkillCooldownReduction)
+					{
+						Reduction += FMath::RoundToInt(Effect.ValueA);
+					}
+				}
+			}
+		}
+		return Reduction;
+	}
+
+	int32 GetEffectiveSkillCooldown(const FHexMatch& M, const FHexMatchPlayer& P, const FHexMatchServant& S, const FHexSkillDef& Skill, int32 SkillIndex)
+	{
+		if (Skill.Cooldown <= 0)
+		{
+			return 0;
+		}
+		const int32 Modified = Skill.Cooldown + S.SkillCooldownAdd[SkillIndex];
+		return FMath::Max(1, Modified - GetServantCooldownReduction(P));
+	}
+
+	float AdjustSkillDamageForTarget(const FHexMatch& M, const FMatchEffectContext& Ctx, int32 TargetUid, float RawDamage)
+	{
+		FEffectTargetRef Target;
+		float Multiplier = 1.f;
+		if (ResolveEffectTarget(M, TargetUid, Target) && Target.Kind == EHexMatchEntityKind::Servant && Ctx.SourceServant)
+		{
+			float Bonus = Ctx.SourceServant->DamageVsServantBonus;
+			if (Ctx.SkillIndex >= 0 && Ctx.SkillIndex <= 2)
+			{
+				Bonus += Ctx.SourceServant->SkillVsServantBonus[Ctx.SkillIndex];
+			}
+			Multiplier += Bonus;
+		}
+		return FMath::Max(0.f, static_cast<float>(FMath::RoundToInt(RawDamage * Multiplier)));
+	}
+
+	float SkillDamageCoefficient(const FMatchEffectContext& Ctx, float Base, bool bSplash)
+	{
+		if (Ctx.SourceServant && Ctx.SkillIndex >= 0 && Ctx.SkillIndex <= 2)
+		{
+			if (bSplash)
+			{
+				if (Ctx.SourceServant->SkillSplashCoefOverride[Ctx.SkillIndex] > 0.f)
+				{
+					return Ctx.SourceServant->SkillSplashCoefOverride[Ctx.SkillIndex];
+				}
+			}
+			else if (Ctx.SourceServant->SkillDamageCoefOverride[Ctx.SkillIndex] > 0.f)
+			{
+				return Ctx.SourceServant->SkillDamageCoefOverride[Ctx.SkillIndex];
+			}
+		}
+		return Base;
+	}
+
+	void ApplyRevealAreaEffect(FHexMatch& M, FMatchEffectContext& Ctx, const FHexEffectDef& Effect)
+	{
+		FHexMatchPlayer* P = M.GetPlayer(Ctx.OwnerSeat);
+		if (!P || P->bEliminated)
+		{
+			return;
+		}
+		int32 Count = 0;
+		for (const FHexTile& Tile : M.MapData.Tiles)
+		{
+			if (HexMap::Distance(Ctx.TargetCoord, Tile.Coord) <= Effect.IntA)
+			{
+				P->RevealedCells.Add(Tile.Coord);
+				++Count;
+			}
+		}
+		if (Effect.IntB == 1)
+		{
+			for (FHexMatchPlayer& Other : M.Players)
+			{
+				if (Other.bEliminated || Other.Seat == Ctx.OwnerSeat || IsAlliedSeat(M, Ctx.OwnerSeat, Other.Seat))
+				{
+					continue;
+				}
+				if (HexMap::Distance(Ctx.TargetCoord, Other.MasterCoord) <= Effect.IntA && !P->KnownMaster[Other.Seat])
+				{
+					P->KnownMaster[Other.Seat] = 1;
+				}
+			}
+			ShareKnowledge(M);
+		}
+		M.Log(FString::Printf(TEXT("座位%d 揭示 (%d,%d) 周围 %d 格（共 %d 格）到回合结束"),
+			Ctx.OwnerSeat, Ctx.TargetCoord.Q, Ctx.TargetCoord.R, Effect.IntA, Count));
+	}
+
+	void ApplyActiveEffects(FHexMatch& M, FMatchEffectContext& Ctx, const TArray<FHexEffectDef>& Effects)
+	{
+		FHexMatchPlayer* P = M.GetPlayer(Ctx.OwnerSeat);
+		if (!P)
+		{
+			return;
+		}
+		for (const FHexEffectDef& Effect : Effects)
+		{
+			switch (Effect.Type)
+			{
+			case EHexEffectType::MoveSelfToVisibleCell:
+				if (Ctx.SourceServant)
+				{
+					const FHexCoord From = Ctx.SourceServant->Coord;
+					Ctx.SourceServant->Coord = Ctx.TargetCoord;
+					Ctx.MovedCells += HexMap::Distance(From, Ctx.TargetCoord);
+					TriggerOnEnter(M, Ctx.OwnerSeat, Ctx.TargetCoord);
+					UpdateDetection(M);
+					M.Log(FString::Printf(TEXT("座位%d 从者 %s 技能移动到 (%d,%d)"),
+						Ctx.OwnerSeat, *Ctx.SourceServant->DefId.ToString(), Ctx.TargetCoord.Q, Ctx.TargetCoord.R));
+				}
+				break;
+			case EHexEffectType::AddP1MoveThisRound:
+				if (Ctx.SourceServant)
+				{
+					Ctx.SourceServant->P1MoveRemaining += Effect.IntA;
+					M.Log(FString::Printf(TEXT("座位%d 从者本回合 P1 移动力 +%d"), Ctx.OwnerSeat, Effect.IntA));
+				}
+				break;
+			case EHexEffectType::RevealArea:
+				ApplyRevealAreaEffect(M, Ctx, Effect);
+				break;
+			case EHexEffectType::MoveMasterToVisibleCell:
+				P->MasterCoord = Ctx.TargetCoord;
+				P->bMasterMovedThisRound = true;
+				TriggerOnEnter(M, Ctx.OwnerSeat, Ctx.TargetCoord);
+				UpdateDetection(M);
+				M.Log(FString::Printf(TEXT("座位%d 御主技能移动到 (%d,%d)"), Ctx.OwnerSeat, Ctx.TargetCoord.Q, Ctx.TargetCoord.R));
+				break;
+			case EHexEffectType::DamageSingle:
+				if (Ctx.TargetUids.Num() == 1 && Ctx.SourceATK > 0.f)
+				{
+					const float Coef = SkillDamageCoefficient(Ctx, Effect.ValueA, false);
+					const float Raw = AdjustSkillDamageForTarget(M, Ctx, Ctx.TargetUids[0], Ctx.SourceATK * Coef);
+					DamageEntityForEffect(M, Ctx, Ctx.TargetUids[0], Raw);
+				}
+				break;
+			case EHexEffectType::DamageSingleHealMaster:
+				if (Ctx.TargetUids.Num() == 1)
+				{
+					const float Raw = AdjustSkillDamageForTarget(M, Ctx, Ctx.TargetUids[0], Effect.ValueA);
+					const float Actual = DamageEntityForEffect(M, Ctx, Ctx.TargetUids[0], Raw);
+					if (Actual > 0.f)
+					{
+						P->MasterHP = FMath::Min(P->MasterMaxHP, P->MasterHP + Actual);
+						M.Log(FString::Printf(TEXT("座位%d 御主吸取 %d 点生命"), Ctx.OwnerSeat, FMath::RoundToInt(Actual)));
+					}
+				}
+				break;
+			case EHexEffectType::DamagePrimaryPlusSplash:
+			{
+				if (Ctx.TargetUids.Num() != 1 || Ctx.SourceATK <= 0.f)
+				{
+					break;
+				}
+				FEffectTargetRef Primary;
+				if (!ResolveEffectTarget(M, Ctx.TargetUids[0], Primary))
+				{
+					break;
+				}
+				const int32 SplashCount = FMath::Max(0, Effect.IntB
+					+ (Ctx.SourceServant && Ctx.SkillIndex >= 0 && Ctx.SkillIndex <= 2
+						? Ctx.SourceServant->SkillSplashCountAdd[Ctx.SkillIndex] : 0));
+				TArray<FEffectTargetRef> Splashes;
+				CollectEnemyTargetsForEffect(M, Ctx.OwnerSeat, Primary.Coord, 1, false, false, Splashes);
+				SortEffectTargets(Splashes, Primary.Coord, true);
+				Splashes.RemoveAll([&](const FEffectTargetRef& T) { return T.Uid == Ctx.TargetUids[0]; });
+				if (Splashes.Num() > SplashCount)
+				{
+					Splashes.SetNum(SplashCount);
+				}
+
+				const float PrimaryRaw = AdjustSkillDamageForTarget(M, Ctx, Ctx.TargetUids[0],
+					Ctx.SourceATK * SkillDamageCoefficient(Ctx, Effect.ValueA, false));
+				const float SplashCoef = SkillDamageCoefficient(Ctx, Effect.ValueB, true);
+				auto ApplySplashes = [&]()
+				{
+					for (const FEffectTargetRef& Splash : Splashes)
+					{
+						const float Raw = AdjustSkillDamageForTarget(M, Ctx, Splash.Uid, Ctx.SourceATK * SplashCoef);
+						DamageEntityForEffect(M, Ctx, Splash.Uid, Raw);
+					}
+				};
+				if (Primary.Kind == EHexMatchEntityKind::Master)
+				{
+					// 御主最后结算：先把副目标（非御主优先）打掉，避免御主出局清空其单位后副目标消失。
+					ApplySplashes();
+					DamageEntityForEffect(M, Ctx, Ctx.TargetUids[0], PrimaryRaw);
+				}
+				else
+				{
+					DamageEntityForEffect(M, Ctx, Ctx.TargetUids[0], PrimaryRaw);
+					ApplySplashes();
+				}
+				break;
+			}
+			case EHexEffectType::DamageMultipleAtk:
+			{
+				const float Coef = SkillDamageCoefficient(Ctx, Effect.ValueA, false);
+				for (int32 Uid : Ctx.TargetUids)
+				{
+					if (Ctx.SourceATK <= 0.f)
+					{
+						break;
+					}
+					const float Raw = AdjustSkillDamageForTarget(M, Ctx, Uid, Ctx.SourceATK * Coef);
+					DamageEntityForEffect(M, Ctx, Uid, Raw);
+					if (Effect.ValueB > 0.f)
+					{
+						FEffectTargetRef After;
+						if (ResolveEffectTarget(M, Uid, After) && After.Kind != EHexMatchEntityKind::Master && !After.bSpirit)
+						{
+							if (After.Kind == EHexMatchEntityKind::Regular)
+							{
+								if (FHexMatchUnit* U = FindEffectRegularUnit(M, Uid))
+								{
+									U->P3AttackMultiplier = FMath::Max(0.f, U->P3AttackMultiplier * (1.f - Effect.ValueB));
+								}
+							}
+							else if (After.Kind == EHexMatchEntityKind::Servant)
+							{
+								if (FHexMatchServant* SV = FindEffectOwnedServant(M, Uid))
+								{
+									SV->P3AttackMultiplier = FMath::Max(0.f, SV->P3AttackMultiplier * (1.f - Effect.ValueB));
+								}
+							}
+						}
+					}
+				}
+				break;
+			}
+			case EHexEffectType::DamageMultipleFlat:
+				for (int32 Uid : Ctx.TargetUids)
+				{
+					const float Raw = AdjustSkillDamageForTarget(M, Ctx, Uid, Effect.ValueA);
+					DamageEntityForEffect(M, Ctx, Uid, Raw);
+				}
+				break;
+			case EHexEffectType::GrantShieldAllOwnUnits:
+				P->MasterShield += Effect.IntA;
+				if (P->bHasServant && !P->Servant.State.bInSpiritForm)
+				{
+					P->Servant.Shield += Effect.IntA;
+				}
+				for (FHexMatchUnit& U : P->Units)
+				{
+					if (U.bDeployed && U.HP > 0.f)
+					{
+						U.Shield += Effect.IntA;
+					}
+				}
+				M.Log(FString::Printf(TEXT("座位%d 所有存活单位获得 %d 护盾（到回合结束）"), Ctx.OwnerSeat, Effect.IntA));
+				break;
+			case EHexEffectType::KillSpiritServant:
+				for (int32 Uid : Ctx.TargetUids)
+				{
+					for (FHexMatchPlayer& TargetPlayer : M.Players)
+					{
+						if (!TargetPlayer.bHasServant || TargetPlayer.Servant.Uid != Uid || !TargetPlayer.Servant.State.bInSpiritForm)
+						{
+							continue;
+						}
+						TargetPlayer.Servant.State.bPermanentlyDead = true;
+						TargetPlayer.Servant.State.bInSpiritForm = false;
+						TargetPlayer.Servant.State.HP = 0.f;
+						TargetPlayer.bHasServant = false;
+						M.Log(FString::Printf(TEXT("座位%d 永久击杀座位%d 的灵体从者 %s（+2经验）"),
+							Ctx.OwnerSeat, TargetPlayer.Seat, *TargetPlayer.Servant.DefId.ToString()));
+						GainExp(M, Ctx.OwnerSeat, 2);
+						break;
+					}
+				}
+				break;
+			case EHexEffectType::SetServantLoyalty:
+				if (Ctx.SourceServant)
+				{
+					Ctx.SourceServant->State.Loyalty = static_cast<float>(FMath::Clamp(Effect.IntA, 0, 100));
+				}
+				break;
+			case EHexEffectType::AddStat:
+				ApplyStatEffect(M, Ctx, Effect);
+				break;
+			case EHexEffectType::ModifySkill:
+				if (Ctx.SourceServant)
+				{
+					ApplyModifySkillEffect(*Ctx.SourceServant, Effect);
+				}
+				break;
+			case EHexEffectType::GrantMasterAuraDamageReduction:
+				if (Ctx.SourceServant)
+				{
+					Ctx.SourceServant->MasterAuraRange = Effect.IntA;
+					Ctx.SourceServant->MasterAuraReduction = Effect.ValueA;
+				}
+				break;
+			case EHexEffectType::GainMagic:
+				P->Mana += Effect.IntA;
+				break;
+			case EHexEffectType::GainExp:
+				GainExp(M, Ctx.OwnerSeat, Effect.IntA);
+				break;
+			case EHexEffectType::GainCharm:
+				AddCharm(*P, Effect.IntA);
+				break;
+			default:
+				break;
+			}
+		}
+	}
+}
+
 bool FHexMatch::UseServantSkill(int32 Seat, int32 SkillIndex, int32 TargetUid, FHexCoord TargetCoord)
 {
-	(void)TargetUid;
-	(void)TargetCoord;
+	TArray<int32> TargetUids;
+	if (TargetUid != INDEX_NONE)
+	{
+		TargetUids.Add(TargetUid);
+	}
+	return UseServantSkillMulti(Seat, SkillIndex, TargetUids, TargetCoord);
+}
+
+bool FHexMatch::UseServantSkillMulti(int32 Seat, int32 SkillIndex, const TArray<int32>& TargetUidsIn, FHexCoord TargetCoord)
+{
 	if (Phase != EHexMatchPhase::P1 && Phase != EHexMatchPhase::P2)
 	{
 		Log(FString::Printf(TEXT("UseServantSkill 被拒绝：当前 %s"), HexMatchPhaseName(Phase)));
@@ -4686,7 +6204,7 @@ bool FHexMatch::UseServantSkill(int32 Seat, int32 SkillIndex, int32 TargetUid, F
 		return false;
 	}
 	const FHexServantDef* Def = FindServantDef(P->Servant.DefId);
-	if (!Def || !Def->Skills.IsValidIndex(SkillIndex))
+	if (!Def || !Def->Skills.IsValidIndex(SkillIndex) || SkillIndex < 0 || SkillIndex > 2)
 	{
 		Log(TEXT("UseServantSkill 被拒绝：技能索引无效"));
 		return false;
@@ -4705,9 +6223,172 @@ bool FHexMatch::UseServantSkill(int32 Seat, int32 SkillIndex, int32 TargetUid, F
 		Log(TEXT("UseServantSkill 被拒绝：技能冷却中"));
 		return false;
 	}
-	// v1：active 技能的效果解释器尚未实现；不扣次数/冷却，返回 false。
-	Log(FString::Printf(TEXT("UseServantSkill：技能%s 的效果解释器 v1 未实现（TODO），不扣冷却"), *Skill.Id.ToString()));
-	return false;
+
+	const bool bMoveSkill = SkillHasEffect(Skill, EHexEffectType::MoveSelfToVisibleCell)
+		|| SkillHasEffect(Skill, EHexEffectType::AddP1MoveThisRound);
+	if (bMoveSkill && P->Servant.bNewThisRound)
+	{
+		Log(FString::Printf(TEXT("UseServantSkill 被拒绝：%s 本回合新召唤，不能使用移动类技能"), *Skill.Name));
+		return false;
+	}
+
+	const FHexCoord Origin = P->Servant.Coord;
+	const int32 BaseRange = Skill.RangeCells + P->Servant.SkillRangeAdd[SkillIndex];
+	const int32 MaxTargets = MaxTargetsFromEffects(Skill.Effects);
+	const bool bAllowSpirit = SkillHasEffect(Skill, EHexEffectType::KillSpiritServant);
+
+	TArray<int32> TargetUids;
+	FHexCoord PlanCoord = TargetCoord;
+	FString Reason;
+	if (!BuildActiveTargetPlan(*this, Seat, Origin, BaseRange, Skill.Target, MaxTargets, Skill.bRequiresVision,
+		bAllowSpirit, TargetCoord, TargetUidsIn, TargetUids, PlanCoord, Reason))
+	{
+		Log(FString::Printf(TEXT("UseServantSkill 被拒绝：技能%s %s"), *Skill.Name, *Reason));
+		return false;
+	}
+	if (!ValidateActiveEffectsUse(*this, Seat, &P->Servant, Skill.Effects, TargetUids, PlanCoord, Reason))
+	{
+		Log(FString::Printf(TEXT("UseServantSkill 被拒绝：技能%s %s"), *Skill.Name, *Reason));
+		return false;
+	}
+
+	P->Servant.SkillCooldown[SkillIndex] = GetEffectiveSkillCooldown(*this, *P, P->Servant, Skill, SkillIndex);
+
+	FMatchEffectContext Ctx;
+	Ctx.OwnerSeat = Seat;
+	Ctx.SourceServant = &P->Servant;
+	Ctx.SourceServantUid = P->Servant.Uid;
+	Ctx.SourceATK = P->Servant.ATK;
+	Ctx.Skill = &Skill;
+	Ctx.SkillIndex = SkillIndex;
+	Ctx.bP2Skill = Phase == EHexMatchPhase::P2;
+	Ctx.bAllowSpiritTarget = bAllowSpirit;
+	Ctx.TargetUids = TargetUids;
+	Ctx.TargetCoord = PlanCoord;
+	ApplyActiveEffects(*this, Ctx, Skill.Effects);
+
+	const bool bP2 = Phase == EHexMatchPhase::P2;
+	if (bP2 && Skill.bTriggersPassiveExposure)
+	{
+		for (FHexMatchPlayer& Observer : Players)
+		{
+			if (Observer.bEliminated || Observer.Seat == Seat)
+			{
+				continue;
+			}
+			if (ComputeVision(Observer.Seat).Contains(P->MasterCoord))
+			{
+				Observer.KnownMaster[Seat] = 1;
+			}
+		}
+		ShareKnowledge(*this);
+	}
+
+	if (P->bHasServant && !P->Servant.bQuestCompleted)
+	{
+		AddQuestProgress(*this, Seat, EHexQuestTracker::SkillsUsed, 1.f);
+		if (bP2)
+		{
+			AddQuestProgress(*this, Seat, EHexQuestTracker::S2Damage, Ctx.ActualDamage);
+			AddQuestProgress(*this, Seat, EHexQuestTracker::S2Hits, static_cast<float>(Ctx.Hits));
+			if (Ctx.Hits >= 2)
+			{
+				AddQuestProgress(*this, Seat, EHexQuestTracker::S2MultiHitCasts, 1.f);
+			}
+		}
+		AddQuestProgress(*this, Seat, EHexQuestTracker::KillsByServant, static_cast<float>(Ctx.Kills));
+		AddQuestProgress(*this, Seat, EHexQuestTracker::MovedCells, static_cast<float>(Ctx.MovedCells));
+	}
+
+	CheckVictory(*this);
+	Log(FString::Printf(TEXT("座位%d 使用从者技能 %s"), Seat, *Skill.Name));
+	return true;
+}
+
+bool FHexMatch::CastSpell(int32 Seat, int32 BenchIndex, const TArray<int32>& TargetUidsIn, FHexCoord TargetCoord)
+{
+	if (Phase != EHexMatchPhase::P1 && Phase != EHexMatchPhase::P2)
+	{
+		Log(FString::Printf(TEXT("CastSpell 被拒绝：当前 %s"), HexMatchPhaseName(Phase)));
+		return false;
+	}
+	FHexMatchPlayer* P = GetActingPlayer(*this, Seat, TEXT("CastSpell"));
+	if (!P)
+	{
+		return false;
+	}
+	if (!P->Bench.IsValidIndex(BenchIndex))
+	{
+		Log(TEXT("CastSpell 被拒绝：备战栏索引无效"));
+		return false;
+	}
+	const FHexMatchBenchItem& BenchItem = P->Bench[BenchIndex];
+	if (BenchItem.Kind != EHexMatchBenchKind::Spell)
+	{
+		Log(TEXT("CastSpell 被拒绝：该备战栏项不是特殊魔法"));
+		return false;
+	}
+	const FHexShopItemDef* Item = FindShopItemDef(BenchItem.Id);
+	if (!Item || Item->Category != EHexShopCategory::Spell)
+	{
+		Log(TEXT("CastSpell 被拒绝：特殊魔法定义不存在"));
+		return false;
+	}
+	const EHexPhase NeedPhase = Phase == EHexMatchPhase::P1 ? EHexPhase::P1 : EHexPhase::P2;
+	if (Item->UsePhase != NeedPhase)
+	{
+		Log(FString::Printf(TEXT("CastSpell 被拒绝：%s 只能在 %s 使用"), *Item->Name,
+			Item->UsePhase == EHexPhase::P1 ? TEXT("P1") : TEXT("P2")));
+		return false;
+	}
+
+	int32 MaxTargets = 1;
+	bool bAllowSpirit = false;
+	for (const FHexEffectDef& Effect : Item->Effects)
+	{
+		if (Effect.Type == EHexEffectType::DamageMultipleAtk || Effect.Type == EHexEffectType::DamageMultipleFlat)
+		{
+			MaxTargets = FMath::Max(MaxTargets, Effect.IntA);
+		}
+		if (Effect.Type == EHexEffectType::KillSpiritServant)
+		{
+			bAllowSpirit = true;
+		}
+	}
+
+	TArray<int32> TargetUids;
+	FHexCoord PlanCoord = TargetCoord;
+	FString Reason;
+	if (!BuildActiveTargetPlan(*this, Seat, P->MasterCoord, Item->RangeCells, Item->Target, MaxTargets,
+		Item->bRequiresVision, bAllowSpirit, TargetCoord, TargetUidsIn, TargetUids, PlanCoord, Reason))
+	{
+		Log(FString::Printf(TEXT("CastSpell 被拒绝：%s %s"), *Item->Name, *Reason));
+		return false;
+	}
+	if (!ValidateActiveEffectsUse(*this, Seat, P->bHasServant ? &P->Servant : nullptr, Item->Effects,
+		TargetUids, PlanCoord, Reason))
+	{
+		Log(FString::Printf(TEXT("CastSpell 被拒绝：%s %s"), *Item->Name, *Reason));
+		return false;
+	}
+
+	const FName ItemId = Item->Id;
+	P->Bench.RemoveAt(BenchIndex);
+
+	FMatchEffectContext Ctx;
+	Ctx.OwnerSeat = Seat;
+	Ctx.SourceServant = nullptr;
+	Ctx.SourceATK = 0.f;
+	Ctx.bFromSpell = true;
+	Ctx.bP2Skill = false;
+	Ctx.bAllowSpiritTarget = bAllowSpirit;
+	Ctx.TargetUids = TargetUids;
+	Ctx.TargetCoord = PlanCoord;
+	ApplyActiveEffects(*this, Ctx, Item->Effects);
+
+	CheckVictory(*this);
+	Log(FString::Printf(TEXT("座位%d 使用特殊魔法 %s"), Seat, *Item->Name));
+	return true;
 }
 
 namespace

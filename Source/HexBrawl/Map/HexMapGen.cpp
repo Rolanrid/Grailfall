@@ -3,17 +3,20 @@
 #include "Math/RandomStream.h"
 
 // ============================================================================
-// HexBrawl 地图生成 v0.2（对齐 规则细则 v0.1 + 内容表 v0.1）
+// HexBrawl 地图生成 v0.3（对齐 规则细则 v0.1 §2.8 20:40 修订 + 内容表 v0.1）
 //
 // 生成顺序：
-//   1. 区域：按固定格数从圣杯区核心（原点）向外长 8 个连通区域（不先造外形再切）；
-//      再用「把洞并入相邻区、从该区外侧边界剪掉同样多格」消除地图内部的空洞。
+//   1. 区域：圣杯区（原点，30 格）居中；其余 7 区各取一个圣杯区边界格作种子，
+//      7 区同时向外长到各自固定格数（所以每区都与圣杯区相邻）。
 //   2. 高度：按内容表 §7 每区 h0/h1/h2 精确计数。
-//   3. 出生候选（每非圣杯区 1 个 h0 格）、圣杯格（圣杯区内 h1 普通格）。
-//   4. 精英怪候选格预选（仅空投与精英开关开启时；这些格之后不再被转化/毁灭）。
-//   5. 初始资源/事件：按内容表 §7 每区精确数（排除出生格、圣杯格、预留精英格）。
-//   6. 毁灭计划：内容表 §9 回合表 + 每区 40% 上限 + 连通性不变量。
-//   7. 空投计划：内容表 §8 回合表、格型转化、精英候选、R13 靠近转化的静态预留。
+//   3. 最终 10% 连通骨架：每非圣杯区从圣杯区边界长一个连通块（City16/Shopping14/…），
+//      圣杯区 30 格全留。骨架永久不进可毁池。
+//   4. 出生候选（每非圣杯区 1 个 h0 格，取自骨架）、圣杯格（圣杯区内 h1 普通格）。
+//   5. 精英怪候选格预选（仅空投与精英开关开启时；从骨架上取，之后不再被转化/毁灭）。
+//   6. 初始资源/事件：按内容表 §7 每区精确数（排除出生格、圣杯格、预留精英格）。
+//   7. 毁灭计划：R4–R14 逐回合×每区配额；按 D=到圣杯格距离、E=外露度从外向内取；
+//      每取一格检查所有未毁格仍连通圣杯区；R14 末每区恰剩 10%。
+//   8. 空投计划：内容表 §8 回合表、格型转化、精英候选、R13 靠近转化的静态预留。
 //
 // 固定表可直接对照 Doc/地图设计.md；若规则/内容表变更，需要同步这里。
 // ============================================================================
@@ -22,7 +25,7 @@ namespace
 {
 	constexpr int32 GrailRegionId = 7;
 	constexpr int32 AirdropSpecCount = 15;
-	constexpr int32 DestructionSpecCount = 21;
+	constexpr int32 DestructionSpecCount = 11;
 
 	/** 区域固定表（内容表 §7）。高度百分比 h0/h1/h2。 */
 	struct FRegionSpec
@@ -76,24 +79,29 @@ namespace
 		{ 29, 0, 0, 0, 5, 1 },
 	};
 
-	/** 毁灭节拍表（内容表 §9.1）：每区基础格数 + 压迫额外（奇数额外）。 */
+	/** 毁灭节拍表（规则 §2.8 20:40 修订）：R4–R14，每回合×每区（City..Metro）。 */
 	struct FDestructionSpec
 	{
 		int32 Round;
-		int32 BaseCellsPerRegion;
-		int32 PressureCellsPerRegion;
+		int32 Cells[7];
 	};
 
 	const FDestructionSpec GDestructionSpecs[DestructionSpecCount] = {
-		{ 4, 2, 0 }, { 6, 3, 0 }, { 8, 4, 0 }, { 10, 4, 0 }, { 12, 5, 0 },
-		{ 14, 6, 0 }, { 16, 6, 0 }, { 17, 0, 1 }, { 18, 6, 0 }, { 19, 0, 1 },
-		{ 20, 6, 0 }, { 21, 0, 1 }, { 22, 6, 0 }, { 23, 0, 1 }, { 24, 6, 0 },
-		{ 25, 0, 1 }, { 26, 6, 0 }, { 27, 0, 1 }, { 28, 6, 0 }, { 29, 0, 1 },
-		{ 30, 6, 0 },
+		{ 4, { 13, 11, 11, 10, 10, 11, 10 } },
+		{ 5, { 13, 11, 11, 10, 10, 11, 10 } },
+		{ 6, { 13, 11, 11, 10, 10, 11, 10 } },
+		{ 7, { 13, 11, 11, 10, 10, 11, 10 } },
+		{ 8, { 13, 11, 11, 11, 11, 11, 11 } },
+		{ 9, { 13, 11, 11, 11, 11, 11, 11 } },
+		{ 10, { 13, 12, 12, 11, 11, 12, 11 } },
+		{ 11, { 13, 12, 12, 11, 11, 12, 11 } },
+		{ 12, { 13, 12, 12, 11, 11, 12, 11 } },
+		{ 13, { 13, 12, 12, 11, 11, 12, 11 } },
+		{ 14, { 14, 12, 12, 11, 11, 12, 11 } },
 	};
 
-	/** 区域生长顺序：圣杯区先长（核心），其余从大到小。 */
-	const int32 GGrowOrder[8] = { 7, 0, 1, 2, 5, 3, 4, 6 };
+	/** 非圣杯区的建区顺序（与种子/生长 RNG 消费顺序相关）。 */
+	const int32 GNonGrailOrder[7] = { 0, 1, 2, 5, 3, 4, 6 };
 
 	struct FElitePlacement
 	{
@@ -246,283 +254,338 @@ namespace
 		return true;
 	}
 
-	bool CoordsConnected(const TSet<FHexCoord>& Cells)
+	/** 在 Allowed 集合内从 Seed 长出一个 Size 格的连通块（紧凑优先）。 */
+	bool GrowBlob(FRandomStream& Rng, const FHexCoord& Seed, int32 Size, const TSet<FHexCoord>& Allowed, TArray<FHexCoord>& OutCells)
 	{
-		if (Cells.Num() == 0)
+		OutCells.Reset();
+		if (Size <= 0 || !Allowed.Contains(Seed))
 		{
-			return true;
+			return false;
 		}
-		FHexCoord Start;
-		for (const FHexCoord& C : Cells)
+
+		TSet<FHexCoord> BlobSet;
+		BlobSet.Add(Seed);
+		OutCells.Add(Seed);
+		TArray<FHexCoord> Frontier;
+		TSet<FHexCoord> FrontierSet;
+
+		auto AddFrontier = [&](const FHexCoord& C)
 		{
-			Start = C;
-			break;
+			if (!Allowed.Contains(C) || BlobSet.Contains(C) || FrontierSet.Contains(C))
+			{
+				return;
+			}
+			FrontierSet.Add(C);
+			Frontier.Add(C);
+		};
+		for (int32 d = 0; d < 6; ++d)
+		{
+			AddFrontier(HexMap::Neighbor(Seed, d));
 		}
-		TSet<FHexCoord> Visited;
-		Visited.Add(Start);
-		TArray<FHexCoord> Stack;
-		Stack.Add(Start);
-		while (Stack.Num() > 0)
+
+		while (OutCells.Num() < Size)
 		{
-			const FHexCoord Current = Stack.Pop();
+			if (Frontier.Num() == 0)
+			{
+				return false;
+			}
+			int32 BestScore = -1;
+			TArray<int32> BestIndices;
+			for (int32 i = 0; i < Frontier.Num(); ++i)
+			{
+				int32 Score = 0;
+				for (int32 d = 0; d < 6; ++d)
+				{
+					if (BlobSet.Contains(HexMap::Neighbor(Frontier[i], d)))
+					{
+						++Score;
+					}
+				}
+				if (Score > BestScore)
+				{
+					BestScore = Score;
+					BestIndices.Reset();
+					BestIndices.Add(i);
+				}
+				else if (Score == BestScore)
+				{
+					BestIndices.Add(i);
+				}
+			}
+			const int32 Pick = BestIndices[Rng.RandHelper(BestIndices.Num())];
+			const FHexCoord Chosen = Frontier[Pick];
+			Frontier.RemoveAt(Pick);
+			FrontierSet.Remove(Chosen);
+			OutCells.Add(Chosen);
+			BlobSet.Add(Chosen);
 			for (int32 d = 0; d < 6; ++d)
 			{
-				const FHexCoord Next = HexMap::Neighbor(Current, d);
-				if (!Cells.Contains(Next) || Visited.Contains(Next))
-				{
-					continue;
-				}
-				Visited.Add(Next);
-				Stack.Add(Next);
+				AddFrontier(HexMap::Neighbor(Chosen, d));
 			}
 		}
-		return Visited.Num() == Cells.Num();
-	}
-
-	/** 找出 Occupied 完全包围的空格（洞）。 */
-	void FindHoles(const TSet<FHexCoord>& Occupied, TArray<FHexCoord>& OutHoles)
-	{
-		OutHoles.Reset();
-		if (Occupied.Num() == 0)
-		{
-			return;
-		}
-
-		bool bFirst = true;
-		int32 MinQ = 0, MaxQ = 0, MinR = 0, MaxR = 0;
-		for (const FHexCoord& C : Occupied)
-		{
-			if (bFirst)
-			{
-				MinQ = MaxQ = C.Q;
-				MinR = MaxR = C.R;
-				bFirst = false;
-			}
-			else
-			{
-				MinQ = FMath::Min(MinQ, C.Q);
-				MaxQ = FMath::Max(MaxQ, C.Q);
-				MinR = FMath::Min(MinR, C.R);
-				MaxR = FMath::Max(MaxR, C.R);
-			}
-		}
-		MinQ -= 2; MaxQ += 2; MinR -= 2; MaxR += 2;
-
-		TSet<FHexCoord> Outside;
-		TArray<FHexCoord> Stack;
-		const FHexCoord Start(MinQ, MinR);
-		Outside.Add(Start);
-		Stack.Add(Start);
-		while (Stack.Num() > 0)
-		{
-			const FHexCoord Current = Stack.Pop();
-			for (int32 d = 0; d < 6; ++d)
-			{
-				const FHexCoord Next = HexMap::Neighbor(Current, d);
-				if (Next.Q < MinQ || Next.Q > MaxQ || Next.R < MinR || Next.R > MaxR)
-				{
-					continue;
-				}
-				if (Occupied.Contains(Next) || Outside.Contains(Next))
-				{
-					continue;
-				}
-				Outside.Add(Next);
-				Stack.Add(Next);
-			}
-		}
-
-		for (int32 Q = MinQ; Q <= MaxQ; ++Q)
-		{
-			for (int32 R = MinR; R <= MaxR; ++R)
-			{
-				const FHexCoord C(Q, R);
-				if (!Occupied.Contains(C) && !Outside.Contains(C))
-				{
-					OutHoles.Add(C);
-				}
-			}
-		}
+		return true;
 	}
 
 	/**
-	 * 把地图内部空洞并入相邻区域，再从该区域外侧边界剪掉同样多的格：
-	 * 区域格数不变、区域仍连通、整图仍连通且无洞。
+	 * 圣杯区居中：先从原点长圣杯区（30 格）；其余 7 区各取一个圣杯区边界格作种子，
+	 * 同时向外长到各自固定格数（每区都与圣杯区相邻）。失败返回 false（调用方可换 RNG 重试）。
 	 */
-	void FillHoles(TSet<FHexCoord>& Occupied, TArray<TArray<FHexCoord>>& RegionCells,
-		TArray<TSet<FHexCoord>>& RegionSets, FRandomStream& Rng)
+	bool BuildStarRegionLayout(FRandomStream& Rng, TArray<TArray<FHexCoord>>& OutRegionCells, TArray<TSet<FHexCoord>>& OutRegionSets)
 	{
-		for (int32 Pass = 0; Pass < 8; ++Pass)
+		OutRegionCells.Reset();
+		OutRegionCells.SetNum(8);
+		OutRegionSets.Reset();
+		OutRegionSets.SetNum(8);
+
+		TSet<FHexCoord> EmptySet;
+		TArray<FHexCoord> GrailCells;
+		if (!GrowRegion(Rng, FHexCoord(0, 0), GRegionSpecs[GrailRegionId].Cells, EmptySet, GrailCells))
 		{
-			TArray<FHexCoord> Holes;
-			FindHoles(Occupied, Holes);
-			if (Holes.Num() == 0)
+			return false;
+		}
+
+		TSet<FHexCoord> Occupied;
+		for (const FHexCoord& C : GrailCells)
+		{
+			Occupied.Add(C);
+		}
+
+		// 圣杯区的外侧边界格
+		TSet<FHexCoord> BoundarySet;
+		for (const FHexCoord& C : GrailCells)
+		{
+			for (int32 d = 0; d < 6; ++d)
 			{
-				break;
+				const FHexCoord Next = HexMap::Neighbor(C, d);
+				if (!Occupied.Contains(Next))
+				{
+					BoundarySet.Add(Next);
+				}
 			}
+		}
+		TArray<FHexCoord> Boundary;
+		Boundary.Reserve(BoundarySet.Num());
+		for (const FHexCoord& C : BoundarySet)
+		{
+			Boundary.Add(C);
+		}
+		Boundary.Sort([](const FHexCoord& A, const FHexCoord& B)
+		{
+			return A.R != B.R ? A.R < B.R : A.Q < B.Q;
+		});
+		if (Boundary.Num() < 7)
+		{
+			return false;
+		}
 
-			TMap<FHexCoord, int32> CoordToRegion;
-			for (int32 RegionId = 0; RegionId < 8; ++RegionId)
+		// 最远点采样取 7 个种子（都落在圣杯区边界上）
+		TArray<FHexCoord> Seeds;
+		Seeds.Add(Boundary[Rng.RandHelper(Boundary.Num())]);
+		while (Seeds.Num() < 7)
+		{
+			int32 BestDist = -1;
+			TArray<FHexCoord> Tied;
+			for (const FHexCoord& C : Boundary)
 			{
-				for (const FHexCoord& C : RegionCells[RegionId])
+				bool bAlready = false;
+				for (const FHexCoord& S : Seeds)
 				{
-					CoordToRegion.Add(C, RegionId);
+					if (C == S)
+					{
+						bAlready = true;
+						break;
+					}
+				}
+				if (bAlready)
+				{
+					continue;
+				}
+				int32 MinDist = TNumericLimits<int32>::Max();
+				for (const FHexCoord& S : Seeds)
+				{
+					MinDist = FMath::Min(MinDist, HexMap::Distance(C, S));
+				}
+				if (MinDist > BestDist)
+				{
+					BestDist = MinDist;
+					Tied.Reset();
+					Tied.Add(C);
+				}
+				else if (MinDist == BestDist)
+				{
+					Tied.Add(C);
 				}
 			}
-
-			TSet<FHexCoord> Remaining;
-			Remaining.Reserve(Holes.Num());
-			for (const FHexCoord& C : Holes)
+			if (Tied.Num() == 0)
 			{
-				Remaining.Add(C);
+				return false;
 			}
-			TArray<int32> Added;
-			Added.Init(0, 8);
+			Seeds.Add(Tied[Rng.RandHelper(Tied.Num())]);
+		}
 
-			// 每个空洞连通块整体并入「相邻格最多」的区域（并列取小编号）。
-			while (Remaining.Num() > 0)
+		for (int32 i = 0; i < 7; ++i)
+		{
+			const int32 RegionId = GNonGrailOrder[i];
+			OutRegionCells[RegionId].Add(Seeds[i]);
+			OutRegionSets[RegionId].Add(Seeds[i]);
+			Occupied.Add(Seeds[i]);
+		}
+
+		TArray<TArray<FHexCoord>> Frontiers;
+		TArray<TSet<FHexCoord>> FrontierSeens;
+		Frontiers.SetNum(8);
+		FrontierSeens.SetNum(8);
+		for (int32 i = 0; i < 7; ++i)
+		{
+			const int32 RegionId = GNonGrailOrder[i];
+			for (int32 d = 0; d < 6; ++d)
 			{
-				FHexCoord Start;
-				bool bHaveStart = false;
-				for (const FHexCoord& C : Remaining)
+				const FHexCoord Next = HexMap::Neighbor(Seeds[i], d);
+				if (!Occupied.Contains(Next) && !OutRegionSets[RegionId].Contains(Next) && !FrontierSeens[RegionId].Contains(Next))
 				{
-					if (!bHaveStart || CoordLessRQ(C, Start))
-					{
-						Start = C;
-						bHaveStart = true;
-					}
+					FrontierSeens[RegionId].Add(Next);
+					Frontiers[RegionId].Add(Next);
 				}
-				if (!bHaveStart)
-				{
-					break;
-				}
+			}
+		}
 
-				TArray<FHexCoord> Component;
-				TArray<FHexCoord> Stack;
-				Component.Add(Start);
-				Stack.Add(Start);
-				Remaining.Remove(Start);
-				while (Stack.Num() > 0)
-				{
-					const FHexCoord Current = Stack.Pop();
-					for (int32 d = 0; d < 6; ++d)
-					{
-						const FHexCoord Next = HexMap::Neighbor(Current, d);
-						if (Remaining.Contains(Next))
-						{
-							Remaining.Remove(Next);
-							Component.Add(Next);
-							Stack.Add(Next);
-						}
-					}
-				}
+		TArray<int32> Active;
+		for (int32 i = 0; i < 7; ++i)
+		{
+			Active.Add(GNonGrailOrder[i]);
+		}
 
-				TMap<int32, int32> Score;
-				for (const FHexCoord& C : Component)
-				{
-					for (int32 d = 0; d < 6; ++d)
-					{
-						const int32* RegionIdPtr = CoordToRegion.Find(HexMap::Neighbor(C, d));
-						if (RegionIdPtr)
-						{
-							int32& Count = Score.FindOrAdd(*RegionIdPtr);
-							++Count;
-						}
-					}
-				}
-
-				int32 ChosenRegion = INDEX_NONE;
-				int32 BestScore = -1;
-				for (const TPair<int32, int32>& Pair : Score)
-				{
-					if (Pair.Value > BestScore || (Pair.Value == BestScore && (ChosenRegion == INDEX_NONE || Pair.Key < ChosenRegion)))
-					{
-						BestScore = Pair.Value;
-						ChosenRegion = Pair.Key;
-					}
-				}
-				if (ChosenRegion == INDEX_NONE)
+		while (Active.Num() > 0)
+		{
+			ShuffleArray(Active, Rng);
+			bool bProgress = false;
+			for (int32 ActiveIndex = 0; ActiveIndex < Active.Num(); ++ActiveIndex)
+			{
+				const int32 RegionId = Active[ActiveIndex];
+				const int32 Quota = GRegionSpecs[RegionId].Cells;
+				if (OutRegionCells[RegionId].Num() >= Quota)
 				{
 					continue;
 				}
 
-				for (const FHexCoord& C : Component)
+				// 去掉被别的区拿走的边界格
+				TArray<FHexCoord> ValidFrontier;
+				TSet<FHexCoord> ValidSeen;
+				for (const FHexCoord& C : Frontiers[RegionId])
 				{
-					RegionCells[ChosenRegion].Add(C);
-					RegionSets[ChosenRegion].Add(C);
-					Occupied.Add(C);
-					CoordToRegion.Add(C, ChosenRegion);
+					if (!Occupied.Contains(C) && !OutRegionSets[RegionId].Contains(C))
+					{
+						ValidFrontier.Add(C);
+						ValidSeen.Add(C);
+					}
 				}
-				Added[ChosenRegion] += Component.Num();
+				Frontiers[RegionId] = MoveTemp(ValidFrontier);
+				FrontierSeens[RegionId] = MoveTemp(ValidSeen);
+				if (Frontiers[RegionId].Num() == 0)
+				{
+					continue;
+				}
+
+				int32 BestScore = -1;
+				TArray<int32> BestIndices;
+				for (int32 i = 0; i < Frontiers[RegionId].Num(); ++i)
+				{
+					int32 Score = 0;
+					for (int32 d = 0; d < 6; ++d)
+					{
+						if (OutRegionSets[RegionId].Contains(HexMap::Neighbor(Frontiers[RegionId][i], d)))
+						{
+							++Score;
+						}
+					}
+					if (Score > BestScore)
+					{
+						BestScore = Score;
+						BestIndices.Reset();
+						BestIndices.Add(i);
+					}
+					else if (Score == BestScore)
+					{
+						BestIndices.Add(i);
+					}
+				}
+
+				const int32 Pick = BestIndices[Rng.RandHelper(BestIndices.Num())];
+				const FHexCoord Chosen = Frontiers[RegionId][Pick];
+				Frontiers[RegionId].RemoveAt(Pick);
+				FrontierSeens[RegionId].Remove(Chosen);
+				OutRegionCells[RegionId].Add(Chosen);
+				OutRegionSets[RegionId].Add(Chosen);
+				Occupied.Add(Chosen);
+				bProgress = true;
+				for (int32 d = 0; d < 6; ++d)
+				{
+					const FHexCoord Next = HexMap::Neighbor(Chosen, d);
+					if (!Occupied.Contains(Next) && !OutRegionSets[RegionId].Contains(Next) && !FrontierSeens[RegionId].Contains(Next))
+					{
+						FrontierSeens[RegionId].Add(Next);
+						Frontiers[RegionId].Add(Next);
+					}
+				}
 			}
 
-			// 从各区域外侧边界剪掉同样多的格（保持区域连通与整图连通）。
-			for (int32 RegionId = 0; RegionId < 8; ++RegionId)
+			if (!bProgress)
 			{
-				const int32 Need = Added[RegionId];
-				for (int32 Removed = 0; Removed < Need; ++Removed)
+				return false;
+			}
+			TArray<int32> NewActive;
+			for (int32 ActiveIndex = 0; ActiveIndex < Active.Num(); ++ActiveIndex)
+			{
+				const int32 RegionId = Active[ActiveIndex];
+				if (OutRegionCells[RegionId].Num() < GRegionSpecs[RegionId].Cells)
 				{
-					if (RegionCells[RegionId].Num() <= 1)
-					{
-						break;
-					}
-
-					TArray<FHexCoord> Candidates;
-					for (const FHexCoord& C : RegionCells[RegionId])
-					{
-						bool bHasEmptyNeighbor = false;
-						for (int32 d = 0; d < 6; ++d)
-						{
-							if (!Occupied.Contains(HexMap::Neighbor(C, d)))
-							{
-								bHasEmptyNeighbor = true;
-								break;
-							}
-						}
-						if (bHasEmptyNeighbor)
-						{
-							Candidates.Add(C);
-						}
-					}
-					Candidates.Sort([](const FHexCoord& A, const FHexCoord& B)
-					{
-						return A.R != B.R ? A.R < B.R : A.Q < B.Q;
-					});
-					ShuffleArray(Candidates, Rng);
-
-					bool bRemoved = false;
-					for (const FHexCoord& C : Candidates)
-					{
-						TSet<FHexCoord> NewRegion = RegionSets[RegionId];
-						NewRegion.Remove(C);
-						if (!CoordsConnected(NewRegion))
-						{
-							continue;
-						}
-						TSet<FHexCoord> NewOccupied = Occupied;
-						NewOccupied.Remove(C);
-						if (!CoordsConnected(NewOccupied))
-						{
-							continue;
-						}
-						RegionCells[RegionId].Remove(C);
-						RegionSets[RegionId].Remove(C);
-						Occupied.Remove(C);
-						CoordToRegion.Remove(C);
-						bRemoved = true;
-						break;
-					}
-					if (!bRemoved)
-					{
-						break;
-					}
+					NewActive.Add(RegionId);
 				}
+			}
+			Active = MoveTemp(NewActive);
+		}
+
+		for (const FHexCoord& C : GrailCells)
+		{
+			OutRegionCells[GrailRegionId].Add(C);
+			OutRegionSets[GrailRegionId].Add(C);
+		}
+		for (int32 RegionId = 0; RegionId < 8; ++RegionId)
+		{
+			if (OutRegionCells[RegionId].Num() != GRegionSpecs[RegionId].Cells)
+			{
+				return false;
 			}
 		}
+		for (int32 RegionId = 0; RegionId < GrailRegionId; ++RegionId)
+		{
+			bool bTouchesGrail = false;
+			for (const FHexCoord& C : OutRegionCells[RegionId])
+			{
+				for (int32 d = 0; d < 6; ++d)
+				{
+					if (OutRegionSets[GrailRegionId].Contains(HexMap::Neighbor(C, d)))
+					{
+						bTouchesGrail = true;
+						break;
+					}
+				}
+				if (bTouchesGrail)
+				{
+					break;
+				}
+			}
+			if (!bTouchesGrail)
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 
-	/** 连通性不变量：未毁格中，圣杯区能到达每个非圣杯区（即每区至少有一格与圣杯区连通）。 */
-	bool ConnectivityInvariant(const FHexMapGenResult& Result, const TArray<bool>& Destroyed, const TArray<TArray<int32>>& RegionTileIndices)
+	/** 所有未毁格都必须与圣杯区连通（v0.3 强不变量）。 */
+	bool AllUndestroyedConnected(const FHexMapGenResult& Result, const TArray<bool>& Destroyed,
+		const TArray<TArray<int32>>& RegionTileIndices, int32 TotalDestroyed)
 	{
 		const int32 TileCount = Result.Tiles.Num();
 		TArray<bool> Visited;
@@ -536,9 +599,11 @@ namespace
 				Stack.Add(Index);
 			}
 		}
+		int32 VisitedCount = 0;
 		while (Stack.Num() > 0)
 		{
 			const int32 Current = Stack.Pop();
+			++VisitedCount;
 			const FHexCoord& Coord = Result.Tiles[Current].Coord;
 			for (int32 d = 0; d < 6; ++d)
 			{
@@ -556,28 +621,16 @@ namespace
 				Stack.Add(Next);
 			}
 		}
-
-		for (int32 RegionId = 0; RegionId < GrailRegionId; ++RegionId)
-		{
-			bool bHasReachableCell = false;
-			for (int32 Index : RegionTileIndices[RegionId])
-			{
-				if (Visited[Index])
-				{
-					bHasReachableCell = true;
-					break;
-				}
-			}
-			if (!bHasReachableCell)
-			{
-				return false;
-			}
-		}
-		return true;
+		return VisitedCount == TileCount - TotalDestroyed;
 	}
 
-	/** 毁灭计划：内容表 §9 的回合计 + 每区 40% 上限 + 连通性重选。 */
-	void GenerateDestructionPlan(FHexMapGenResult& Result, FRandomStream& Rng, const TArray<bool>& IsEliteReserved,
+	/**
+	 * 毁灭计划（规则 §2.8 20:40 修订）：
+	 *   R4–R14 每回合×每区配额；骨架格永不毁；按 D=到圣杯格距离降序、E=外露度降序、
+	 *   同分随机取格；每取一格检查所有未毁格仍连通圣杯区，不满足则撤销并永久跳过该格。
+	 *   bEnableGrailPush 不影响本表；bEnableCellDestruction=false 时无计划。
+	 */
+	void GenerateDestructionPlan(FHexMapGenResult& Result, FRandomStream& Rng, const TArray<bool>& IsSurvivor,
 		const TArray<TArray<int32>>& RegionTileIndices, int32 PlannedRounds)
 	{
 		const FHexMapGenOptions& Opts = Result.Options;
@@ -587,38 +640,31 @@ namespace
 		}
 
 		const int32 TileCount = Result.Tiles.Num();
-		const bool bPressureOn = Opts.bEnableGrail && Opts.bEnableGrailPush;
-
 		TArray<bool> Destroyed;
 		Destroyed.Init(false, TileCount);
 		TArray<int32> DestroyedCount;
 		DestroyedCount.Init(0, 8);
+		int32 TotalDestroyed = 0;
 
-		// 每区可毁池：排除出生格、圣杯格（圣杯区整体跳过）、预留精英格。
 		TArray<TArray<int32>> Pools;
 		Pools.SetNum(8);
 		for (int32 RegionId = 0; RegionId < GrailRegionId; ++RegionId)
 		{
 			for (int32 Index : RegionTileIndices[RegionId])
 			{
-				const FHexTile& Tile = Result.Tiles[Index];
-				if (Tile.bIsSpawnCandidate || Tile.Kind == EHexTileKind::Grail || IsEliteReserved[Index])
+				if (!IsSurvivor[Index])
 				{
-					continue;
+					Pools[RegionId].Add(Index);
 				}
-				Pools[RegionId].Add(Index);
 			}
 		}
+
+		const FHexCoord Anchor = Result.HasGrailTile() ? Result.GetGrailCoord() : Result.Regions[GrailRegionId].Center;
 
 		for (int32 SpecIndex = 0; SpecIndex < DestructionSpecCount; ++SpecIndex)
 		{
 			const FDestructionSpec& Spec = GDestructionSpecs[SpecIndex];
 			if (Spec.Round > PlannedRounds)
-			{
-				continue;
-			}
-			const int32 Want = Spec.BaseCellsPerRegion + (bPressureOn ? Spec.PressureCellsPerRegion : 0);
-			if (Want <= 0)
 			{
 				continue;
 			}
@@ -628,42 +674,75 @@ namespace
 
 			for (int32 RegionId = 0; RegionId < GrailRegionId; ++RegionId)
 			{
-				int32 RemainingQuota = Result.Regions[RegionId].DestroyQuota - DestroyedCount[RegionId];
+				const int32 RemainingQuota = Result.Regions[RegionId].DestroyQuota - DestroyedCount[RegionId];
 				if (RemainingQuota <= 0)
 				{
 					continue;
 				}
-				const int32 WantRegion = FMath::Min(Want, RemainingQuota);
+				const int32 Want = FMath::Min(Spec.Cells[RegionId], RemainingQuota);
 				TArray<int32>& Pool = Pools[RegionId];
 
 				FHexRegionDestruction RegionPlan;
 				RegionPlan.RegionId = RegionId;
-				for (int32 n = 0; n < WantRegion; ++n)
+				for (int32 n = 0; n < Want; ++n)
 				{
 					bool bPicked = false;
-					int32 ChosenIndex = INDEX_NONE;
 					while (Pool.Num() > 0)
 					{
-						const int32 Pick = Rng.RandHelper(Pool.Num());
-						const int32 Index = Pool[Pick];
-						Pool.RemoveAtSwap(Pick);
-
-						Destroyed[Index] = true;
-						if (ConnectivityInvariant(Result, Destroyed, RegionTileIndices))
+						int32 BestD = -1;
+						int32 BestE = -1;
+						TArray<int32> BestIndices;
+						for (int32 pi = 0; pi < Pool.Num(); ++pi)
 						{
-							bPicked = true;
-							ChosenIndex = Index;
+							const int32 Index = Pool[pi];
+							const FHexTile& Tile = Result.Tiles[Index];
+							const int32 D = HexMap::Distance(Tile.Coord, Anchor);
+							int32 E = 0;
+							for (int32 d = 0; d < 6; ++d)
+							{
+								const int32* NextPtr = Result.CoordToTileIndex.Find(HexMap::Neighbor(Tile.Coord, d));
+								if (!NextPtr || Destroyed[*NextPtr] || Result.Tiles[*NextPtr].RegionId != RegionId)
+								{
+									++E;
+								}
+							}
+							if (D > BestD || (D == BestD && E > BestE))
+							{
+								BestD = D;
+								BestE = E;
+								BestIndices.Reset();
+								BestIndices.Add(pi);
+							}
+							else if (D == BestD && E == BestE)
+							{
+								BestIndices.Add(pi);
+							}
+						}
+						if (BestIndices.Num() == 0)
+						{
 							break;
 						}
-						Destroyed[Index] = false;
-						// 该格当前会破坏连通性；之后只会更糟，永久放弃（仍留在地图上）。
+
+						const int32 Pick = BestIndices[Rng.RandHelper(BestIndices.Num())];
+						const int32 ChosenIndex = Pool[Pick];
+						Pool.RemoveAt(Pick); // 保持池顺序（与参考实现/规则重选一致）
+
+						Destroyed[ChosenIndex] = true;
+						if (AllUndestroyedConnected(Result, Destroyed, RegionTileIndices, TotalDestroyed + 1))
+						{
+							++TotalDestroyed;
+							++DestroyedCount[RegionId];
+							RegionPlan.Cells.Add(Result.Tiles[ChosenIndex].Coord);
+							bPicked = true;
+							break;
+						}
+						Destroyed[ChosenIndex] = false;
+						// 该格本局不再进入可毁池（已从 Pool 移除）
 					}
 					if (!bPicked)
 					{
 						break;
 					}
-					++DestroyedCount[RegionId];
-					RegionPlan.Cells.Add(Result.Tiles[ChosenIndex].Coord);
 				}
 
 				if (RegionPlan.Cells.Num() > 0)
@@ -888,110 +967,40 @@ FHexMapGenResult FHexMapGenerator::GenerateMap(int32 Seed, const FHexMapGenOptio
 
 	const int32 PlannedRounds = FMath::Max(0, Opts.PlannedRounds);
 
-	FRandomStream RegionRng(MakeStreamSeed(Seed, 1));
 	FRandomStream HeightRng(MakeStreamSeed(Seed, 2));
 	FRandomStream TileRng(MakeStreamSeed(Seed, 3));
 	FRandomStream DestroyRng(MakeStreamSeed(Seed, 4));
 	FRandomStream AirdropRng(MakeStreamSeed(Seed, 5));
 	FRandomStream EliteRng(MakeStreamSeed(Seed, 6));
+	FRandomStream SurvivorRng(MakeStreamSeed(Seed, 7));
 
 	// ------------------------------------------------------------------
-	// 1. 8 个固定区域（从圣杯区核心原点向外长，每区格数精确）
+	// 1. 区域：圣杯区居中，其余 7 区各自从圣杯区边界长出（每区都与圣杯区相邻）
 	// ------------------------------------------------------------------
-	TSet<FHexCoord> Occupied;
 	TArray<TArray<FHexCoord>> RegionCoordCells;
 	TArray<TSet<FHexCoord>> RegionCoordSets;
-	RegionCoordCells.SetNum(8);
-	RegionCoordSets.SetNum(8);
-
-	for (int32 OrderIndex = 0; OrderIndex < 8; ++OrderIndex)
+	bool bLayoutOk = false;
+	for (int32 Attempt = 0; Attempt < 16 && !bLayoutOk; ++Attempt)
 	{
-		const int32 RegionId = GGrowOrder[OrderIndex];
-		const int32 Quota = GRegionSpecs[RegionId].Cells;
-		FHexCoord SeedCoord;
-		TArray<FHexCoord> NewCells;
-		bool bGrown = false;
-
-		if (OrderIndex == 0)
-		{
-			// 第一个区域（圣杯区）从原点长，作为整张地图的核心。
-			SeedCoord = FHexCoord(0, 0);
-			bGrown = GrowRegion(RegionRng, SeedCoord, Quota, Occupied, NewCells);
-		}
-		else
-		{
-			TSet<FHexCoord> BoundarySet;
-			for (const FHexCoord& Occ : Occupied)
-			{
-				for (int32 d = 0; d < 6; ++d)
-				{
-					const FHexCoord Next = HexMap::Neighbor(Occ, d);
-					if (!Occupied.Contains(Next))
-					{
-						BoundarySet.Add(Next);
-					}
-				}
-			}
-			TArray<FHexCoord> Boundary;
-			Boundary.Reserve(BoundarySet.Num());
-			for (const FHexCoord& C : BoundarySet)
-			{
-				Boundary.Add(C);
-			}
-			Boundary.Sort([](const FHexCoord& A, const FHexCoord& B)
-			{
-				return A.R != B.R ? A.R < B.R : A.Q < B.Q;
-			});
-
-			for (int32 Attempt = 0; Attempt < 500 && Boundary.Num() > 0; ++Attempt)
-			{
-				SeedCoord = Boundary[RegionRng.RandHelper(Boundary.Num())];
-				if (GrowRegion(RegionRng, SeedCoord, Quota, Occupied, NewCells))
-				{
-					bGrown = true;
-					break;
-				}
-			}
-			if (!bGrown)
-			{
-				// 兜底：逐个尝试边界种子（外边界种子一定能长满）。
-				for (const FHexCoord& CandidateSeed : Boundary)
-				{
-					SeedCoord = CandidateSeed;
-					if (GrowRegion(RegionRng, SeedCoord, Quota, Occupied, NewCells))
-					{
-						bGrown = true;
-						break;
-					}
-				}
-			}
-		}
-
-		if (!bGrown)
-		{
-			// 理论上不会发生（无限六角网格必能继续长）。
-			return Result;
-		}
-
-		for (const FHexCoord& C : NewCells)
-		{
-			Occupied.Add(C);
-			RegionCoordSets[RegionId].Add(C);
-		}
-		RegionCoordCells[RegionId] = NewCells;
+		FRandomStream AttemptRng(MakeStreamSeed(Seed, 1 + Attempt * 1009));
+		bLayoutOk = BuildStarRegionLayout(AttemptRng, RegionCoordCells, RegionCoordSets);
 	}
-
-	// 消除内部空洞（并入相邻区域 + 从外侧边界剪掉同样多格）。
-	FillHoles(Occupied, RegionCoordCells, RegionCoordSets, RegionRng);
+	if (!bLayoutOk)
+	{
+		return Result;
+	}
 
 	// ------------------------------------------------------------------
 	// 2. 建立 Tiles（按 R 再 Q 排序）与 Regions
 	// ------------------------------------------------------------------
 	TArray<FHexCoord> AllCoords;
-	AllCoords.Reserve(Occupied.Num());
-	for (const FHexCoord& C : Occupied)
+	AllCoords.Reserve(1000);
+	for (int32 RegionId = 0; RegionId < 8; ++RegionId)
 	{
-		AllCoords.Add(C);
+		for (const FHexCoord& C : RegionCoordCells[RegionId])
+		{
+			AllCoords.Add(C);
+		}
 	}
 	AllCoords.Sort([](const FHexCoord& A, const FHexCoord& B)
 	{
@@ -1013,7 +1022,7 @@ FHexMapGenResult FHexMapGenerator::GenerateMap(int32 Seed, const FHexMapGenOptio
 		FHexRegion& Region = Result.Regions[RegionId];
 		Region.RegionId = RegionId;
 		Region.Type = GRegionSpecs[RegionId].Type;
-		Region.DestroyQuota = (RegionId == GrailRegionId) ? 0 : (GRegionSpecs[RegionId].Cells * 40) / 100;
+		Region.DestroyQuota = (RegionId == GrailRegionId) ? 0 : (GRegionSpecs[RegionId].Cells * 90) / 100;
 		Region.Cells.Reset();
 	}
 
@@ -1037,7 +1046,6 @@ FHexMapGenResult FHexMapGenerator::GenerateMap(int32 Seed, const FHexMapGenOptio
 		}
 	}
 
-	// 区域格 → 下标（后面多次使用）
 	TArray<TArray<int32>> RegionTileIndices;
 	RegionTileIndices.SetNum(8);
 	for (int32 RegionId = 0; RegionId < 8; ++RegionId)
@@ -1116,7 +1124,101 @@ FHexMapGenResult FHexMapGenerator::GenerateMap(int32 Seed, const FHexMapGenOptio
 	}
 
 	// ------------------------------------------------------------------
-	// 5. 出生候选格：每个非圣杯区 1 个 h0 格（共 7 个）
+	// 5. 最终 10% 连通骨架：每非圣杯区从圣杯区边界长一个连通块，骨架永久不毁
+	// ------------------------------------------------------------------
+	TArray<int32> SurvivorCount;
+	SurvivorCount.SetNum(8);
+	for (int32 RegionId = 0; RegionId < 8; ++RegionId)
+	{
+		SurvivorCount[RegionId] = Result.Regions[RegionId].Cells.Num() - Result.Regions[RegionId].DestroyQuota;
+	}
+	TSet<FHexCoord> SurvivorCoords;
+	for (const FHexCoord& C : Result.Regions[GrailRegionId].Cells)
+	{
+		SurvivorCoords.Add(C);
+	}
+
+	for (int32 RegionId = 0; RegionId < GrailRegionId; ++RegionId)
+	{
+		TArray<FHexCoord> Contacts;
+		for (const FHexCoord& C : Result.Regions[RegionId].Cells)
+		{
+			for (int32 d = 0; d < 6; ++d)
+			{
+				if (RegionCoordSets[GrailRegionId].Contains(HexMap::Neighbor(C, d)))
+				{
+					Contacts.Add(C);
+					break;
+				}
+			}
+		}
+		Contacts.Sort([](const FHexCoord& A, const FHexCoord& B)
+		{
+			return A.R != B.R ? A.R < B.R : A.Q < B.Q;
+		});
+		if (Contacts.Num() == 0)
+		{
+			return Result;
+		}
+
+		bool bBlobOk = false;
+		for (int32 Attempt = 0; Attempt < 80; ++Attempt)
+		{
+			TArray<FHexCoord> H0Contacts;
+			for (const FHexCoord& C : Contacts)
+			{
+				const int32* IndexPtr = Result.CoordToTileIndex.Find(C);
+				if (IndexPtr && Result.Tiles[*IndexPtr].Height == 0)
+				{
+					H0Contacts.Add(C);
+				}
+			}
+			const TArray<FHexCoord>& Pool = H0Contacts.Num() > 0 ? H0Contacts : Contacts;
+			const FHexCoord Start = Pool[SurvivorRng.RandHelper(Pool.Num())];
+			TArray<FHexCoord> BlobCells;
+			if (!GrowBlob(SurvivorRng, Start, SurvivorCount[RegionId], RegionCoordSets[RegionId], BlobCells))
+			{
+				continue;
+			}
+			bool bHasH0 = false;
+			for (const FHexCoord& C : BlobCells)
+			{
+				const int32* IndexPtr = Result.CoordToTileIndex.Find(C);
+				if (IndexPtr && Result.Tiles[*IndexPtr].Height == 0)
+				{
+					bHasH0 = true;
+					break;
+				}
+			}
+			if (!bHasH0)
+			{
+				continue;
+			}
+			for (const FHexCoord& C : BlobCells)
+			{
+				SurvivorCoords.Add(C);
+			}
+			bBlobOk = true;
+			break;
+		}
+		if (!bBlobOk)
+		{
+			return Result;
+		}
+	}
+
+	TArray<bool> IsSurvivor;
+	IsSurvivor.Init(false, TileCount);
+	for (int32 i = 0; i < TileCount; ++i)
+	{
+		if (SurvivorCoords.Contains(Result.Tiles[i].Coord))
+		{
+			IsSurvivor[i] = true;
+		}
+	}
+
+	// ------------------------------------------------------------------
+	// 6. 出生候选格：每非圣杯区 1 个，必须落在骨架内且为 h0
 	// ------------------------------------------------------------------
 	Result.SpawnCandidates.Reserve(7);
 	for (int32 RegionId = 0; RegionId < GrailRegionId; ++RegionId)
@@ -1124,14 +1226,14 @@ FHexMapGenResult FHexMapGenerator::GenerateMap(int32 Seed, const FHexMapGenOptio
 		TArray<int32> Candidates;
 		for (int32 Index : RegionTileIndices[RegionId])
 		{
-			if (Result.Tiles[Index].Height == 0)
+			if (IsSurvivor[Index] && Result.Tiles[Index].Height == 0)
 			{
 				Candidates.Add(Index);
 			}
 		}
 		if (Candidates.Num() == 0)
 		{
-			continue;
+			return Result;
 		}
 		const int32 Chosen = Candidates[TileRng.RandHelper(Candidates.Num())];
 		Result.Tiles[Chosen].bIsSpawnCandidate = true;
@@ -1148,7 +1250,7 @@ FHexMapGenResult FHexMapGenerator::GenerateMap(int32 Seed, const FHexMapGenOptio
 	}
 
 	// ------------------------------------------------------------------
-	// 6. 精英怪候选格预选（先于初始格型/毁灭，选中后不再被转化或毁灭）
+	// 7. 精英怪候选格预选（从骨架里取；这些格永久不进转化/毁灭）
 	// ------------------------------------------------------------------
 	TArray<bool> IsEliteReserved;
 	IsEliteReserved.Init(false, TileCount);
@@ -1174,7 +1276,8 @@ FHexMapGenResult FHexMapGenerator::GenerateMap(int32 Seed, const FHexMapGenOptio
 					for (int32 i = 0; i < TileCount; ++i)
 					{
 						const FHexTile& Tile = Result.Tiles[i];
-						if (Tile.RegionId == GrailRegionId || Tile.bIsSpawnCandidate || Tile.Kind != EHexTileKind::Normal || IsEliteReserved[i])
+						if (Tile.RegionId == GrailRegionId || !IsSurvivor[i] || Tile.bIsSpawnCandidate
+							|| IsEliteReserved[i] || Tile.Kind != EHexTileKind::Normal)
 						{
 							continue;
 						}
@@ -1193,7 +1296,7 @@ FHexMapGenResult FHexMapGenerator::GenerateMap(int32 Seed, const FHexMapGenOptio
 	}
 
 	// ------------------------------------------------------------------
-	// 7. 初始资源格 / 事件格（内容表 §7 分区精确数）
+	// 8. 初始资源格 / 事件格（内容表 §7 分区精确数）
 	// ------------------------------------------------------------------
 	for (int32 RegionId = 0; RegionId < 8; ++RegionId)
 	{
@@ -1223,9 +1326,9 @@ FHexMapGenResult FHexMapGenerator::GenerateMap(int32 Seed, const FHexMapGenOptio
 	}
 
 	// ------------------------------------------------------------------
-	// 8. 毁灭计划；9. 空投计划
+	// 9. 毁灭计划；10. 空投计划
 	// ------------------------------------------------------------------
-	GenerateDestructionPlan(Result, DestroyRng, IsEliteReserved, RegionTileIndices, PlannedRounds);
+	GenerateDestructionPlan(Result, DestroyRng, IsSurvivor, RegionTileIndices, PlannedRounds);
 	GenerateAirdropPlan(Result, AirdropRng, ElitePlacements, IsEliteReserved, PlannedRounds);
 
 	return Result;
@@ -1401,6 +1504,31 @@ TArray<FHexCoord> FHexMapGenResult::GetGrailRingCoords() const
 		if (CoordToTileIndex.Contains(Next))
 		{
 			Out.Add(Next);
+		}
+	}
+	return Out;
+}
+
+TArray<FHexCoord> FHexMapGenResult::GetSurvivingTiles() const
+{
+	TArray<FHexCoord> Out;
+	TSet<FHexCoord> DestroyedCoords;
+	for (const FHexDestructionRound& RoundPlan : Destruction.Rounds)
+	{
+		for (const FHexRegionDestruction& RegionPlan : RoundPlan.RegionDestructions)
+		{
+			for (const FHexCoord& C : RegionPlan.Cells)
+			{
+				DestroyedCoords.Add(C);
+			}
+		}
+	}
+	Out.Reserve(Tiles.Num());
+	for (const FHexTile& Tile : Tiles)
+	{
+		if (!DestroyedCoords.Contains(Tile.Coord))
+		{
+			Out.Add(Tile.Coord);
 		}
 	}
 	return Out;

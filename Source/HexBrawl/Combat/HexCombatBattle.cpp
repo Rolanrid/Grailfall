@@ -52,7 +52,9 @@ namespace
 		bool IsAutoTargetable(int32 ActorIndex, int32 TargetIndex) const;
 		bool IsEffectTargetValid(int32 ActorIndex, int32 TargetIndex) const;
 		bool IsHealTargetValid(int32 ActorIndex, int32 TargetIndex) const;
-		int32 PickTarget(int32 ActorIndex) const;
+		bool IsVisibleToActor(int32 ActorIndex, int32 TargetIndex) const;
+		int32 PickTarget(int32 ActorIndex);
+		EHexCombatTargetPriority GetPriorityForActor(int32 ActorIndex) const;
 		int32 FindUnitIndex(int32 UnitId) const;
 
 		double GetEffectiveVision(const FHexCombatUnit& Attacker, const FHexCombatUnit& Target) const;
@@ -83,6 +85,11 @@ namespace
 		TArray<float> Cooldowns;
 		TArray<FHexCombatUnitResult> UnitResults;
 		TMap<int32, int32> PreferredByPlayer;
+		TMap<int32, int32> PriorityByPlayer;
+		TArray<int32> CurrentTargets;
+		TArray<uint8> FirstAttackUsed;
+		TArray<uint8> FirstHitUsed;
+		TArray<uint8> Frozen;
 	};
 
 	void FHexBattleSimulation::Initialize()
@@ -91,13 +98,22 @@ namespace
 		States.Init(EHexCombatEndState::Alive, Num);
 		Cooldowns.Init(0.f, Num);
 		UnitResults.Init(FHexCombatUnitResult(), Num);
+		CurrentTargets.Init(INDEX_NONE, Num);
+		FirstAttackUsed.Init(0, Num);
+		FirstHitUsed.Init(0, Num);
+		Frozen.Init(0, Num);
 
 		PreferredByPlayer.Reset();
+		PriorityByPlayer.Reset();
 		for (const FHexCombatSideCommand& Command : Commands)
 		{
 			if (Command.PlayerId != 0 && Command.PreferredEnemyPlayerId > 0 && !PreferredByPlayer.Contains(Command.PlayerId))
 			{
 				PreferredByPlayer.Add(Command.PlayerId, Command.PreferredEnemyPlayerId);
+			}
+			if (Command.PlayerId != 0 && !PriorityByPlayer.Contains(Command.PlayerId))
+			{
+				PriorityByPlayer.Add(Command.PlayerId, static_cast<int32>(Command.TargetPriority));
 			}
 		}
 
@@ -184,6 +200,7 @@ namespace
 		return States[UnitIndex] == EHexCombatEndState::Alive
 			&& Unit.HP > 0.f
 			&& !Unit.bInSpiritForm
+			&& !Frozen[UnitIndex]
 			&& Unit.Kind != EHexCombatUnitKind::Master;
 	}
 
@@ -195,6 +212,10 @@ namespace
 		}
 		const FHexCombatUnit& Actor = Units[ActorIndex];
 		const FHexCombatUnit& Target = Units[TargetIndex];
+		if (Frozen[TargetIndex])
+		{
+			return false;
+		}
 		if (Actor.FactionId == Target.FactionId)
 		{
 			return false;
@@ -202,6 +223,16 @@ namespace
 		if (Target.HP <= 0.f || Target.bHiddenFromEnemies)
 		{
 			return false;
+		}
+		if (Settings.bUseKnowledgeMaskForMasters && Target.Kind == EHexCombatUnitKind::Master && Target.OwnerPlayerId >= 1)
+		{
+			const uint32 Bit = Actor.OwnerPlayerId >= 1
+				? (uint32(1) << static_cast<uint32>(FMath::Clamp(Actor.OwnerPlayerId - 1, 0, 30)))
+				: (uint32(1) << 31);
+			if ((Target.TargetableByMask & Bit) == 0)
+			{
+				return false;
+			}
 		}
 		const EHexCombatEndState TargetState = States[TargetIndex];
 		if (TargetState == EHexCombatEndState::Alive)
@@ -223,7 +254,7 @@ namespace
 		}
 		const FHexCombatUnit& Actor = Units[ActorIndex];
 		const FHexCombatUnit& Target = Units[TargetIndex];
-		if (Actor.FactionId == Target.FactionId || Target.HP <= 0.f || Target.bHiddenFromEnemies)
+		if (Actor.FactionId == Target.FactionId || Target.HP <= 0.f || Target.bHiddenFromEnemies || Frozen[TargetIndex])
 		{
 			return false;
 		}
@@ -263,11 +294,74 @@ namespace
 		return FMath::Max(0.0, Effective);
 	}
 
-	int32 FHexBattleSimulation::PickTarget(int32 ActorIndex) const
+	EHexCombatTargetPriority FHexBattleSimulation::GetPriorityForActor(int32 ActorIndex) const
 	{
 		const FHexCombatUnit& Actor = Units[ActorIndex];
-		const bool bActorIsServant = Actor.Kind == EHexCombatUnitKind::Servant;
+		if (Settings.bRuleTargeting)
+		{
+			if (const int32* Found = PriorityByPlayer.Find(Actor.OwnerPlayerId))
+			{
+				return static_cast<EHexCombatTargetPriority>(*Found);
+			}
+		}
+		return EHexCombatTargetPriority::Nearest;
+	}
 
+	bool FHexBattleSimulation::IsVisibleToActor(int32 ActorIndex, int32 TargetIndex) const
+	{
+		const FHexCombatUnit& Actor = Units[ActorIndex];
+		const FHexCombatUnit& Target = Units[TargetIndex];
+		if (Settings.bUseFactionVisionUnion && Actor.OwnerPlayerId > 0 && !Actor.bIsElite)
+		{
+			// 玩家视野并集：同阵营所有存活、未灵体化的单位都能提供视野（含御主）。
+			for (int32 ObserverIndex = 0; ObserverIndex < Units.Num(); ++ObserverIndex)
+			{
+				const FHexCombatUnit& Observer = Units[ObserverIndex];
+				if (Observer.FactionId != Actor.FactionId || States[ObserverIndex] != EHexCombatEndState::Alive
+					|| Observer.HP <= 0.f || Observer.bInSpiritForm || Frozen[ObserverIndex])
+				{
+					continue;
+				}
+				const double Distance = FVector2D::Distance(Observer.Position, Target.Position);
+				if (Distance <= GetEffectiveVision(Observer, Target) + CombatEpsilon)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+		const double Distance = FVector2D::Distance(Actor.Position, Target.Position);
+		return Distance <= GetEffectiveVision(Actor, Target) + CombatEpsilon;
+	}
+
+	int32 FHexBattleSimulation::PickTarget(int32 ActorIndex)
+	{
+		FHexCombatUnit& Actor = Units[ActorIndex];
+
+		// 令咒·强制的优先目标：仍须可见、可战；否则回到普通索敌。
+		if (Settings.bRuleTargeting && Actor.ForcedTargetUnitId != INDEX_NONE)
+		{
+			const int32 ForcedIndex = FindUnitIndex(Actor.ForcedTargetUnitId);
+			if (ForcedIndex != INDEX_NONE && IsAutoTargetable(ActorIndex, ForcedIndex) && IsVisibleToActor(ActorIndex, ForcedIndex))
+			{
+				CurrentTargets[ActorIndex] = ForcedIndex;
+				return ForcedIndex;
+			}
+		}
+
+		// 维持目标：活着且仍在视野内就不换（死亡/消失/离开视野才重选）。
+		if (Settings.bKeepTargetUntilInvalid)
+		{
+			const int32 Current = CurrentTargets[ActorIndex];
+			if (Current != INDEX_NONE && IsAutoTargetable(ActorIndex, Current) && IsVisibleToActor(ActorIndex, Current))
+			{
+				return Current;
+			}
+			CurrentTargets[ActorIndex] = INDEX_NONE;
+		}
+
+		const bool bActorIsServant = Actor.Kind == EHexCombatUnitKind::Servant;
+		const bool bActorIsElite = Actor.bIsElite;
 		int32 PreferredEnemy = 0;
 		if (const int32* Found = PreferredByPlayer.Find(Actor.OwnerPlayerId))
 		{
@@ -277,35 +371,144 @@ namespace
 		int32 BestIndex = INDEX_NONE;
 		int32 BestFactionTier = 2;
 		int32 BestKindTier = 2;
+		int32 BestEliteTier = 2;
+		int32 BestPreferredTier = 2;
+		int32 BestTypeOrder = 9;
 		double BestDistance = 0.0;
+		float BestHP = 0.f;
+		int32 BestSeat = 0;
+
+		if (!Settings.bRuleTargeting)
+		{
+			for (int32 TargetIndex = 0; TargetIndex < Units.Num(); ++TargetIndex)
+			{
+				if (!IsAutoTargetable(ActorIndex, TargetIndex) || !IsVisibleToActor(ActorIndex, TargetIndex))
+				{
+					continue;
+				}
+				const FHexCombatUnit& Target = Units[TargetIndex];
+				const double Distance = FVector2D::Distance(Actor.Position, Target.Position);
+				// 旧行为（保持已有自检）：优先玩家、同类（从者/非从者）、距离、UnitId。
+				const int32 FactionTier = (PreferredEnemy > 0 && Target.OwnerPlayerId == PreferredEnemy) ? 0 : 1;
+				const bool bTargetIsServant = Target.Kind == EHexCombatUnitKind::Servant;
+				const int32 KindTier = (bTargetIsServant == bActorIsServant) ? 0 : 1;
+
+				bool bBetter = false;
+				if (BestIndex == INDEX_NONE)
+				{
+					bBetter = true;
+				}
+				else if (FactionTier != BestFactionTier)
+				{
+					bBetter = FactionTier < BestFactionTier;
+				}
+				else if (KindTier != BestKindTier)
+				{
+					bBetter = KindTier < BestKindTier;
+				}
+				else if (Distance < BestDistance - CombatEpsilon)
+				{
+					bBetter = true;
+				}
+				else if (FMath::Abs(Distance - BestDistance) <= CombatEpsilon && Target.UnitId < Units[BestIndex].UnitId)
+				{
+					bBetter = true;
+				}
+				if (bBetter)
+				{
+					BestIndex = TargetIndex;
+					BestFactionTier = FactionTier;
+					BestKindTier = KindTier;
+					BestDistance = Distance;
+				}
+			}
+			CurrentTargets[ActorIndex] = BestIndex;
+			return BestIndex;
+		}
+
+		// 规则索敌。
+		const EHexCombatTargetPriority Priority = bActorIsElite
+			? EHexCombatTargetPriority::Nearest : GetPriorityForActor(ActorIndex);
+
+		auto IsDesiredCategory = [Priority](const FHexCombatUnit& Target) -> bool
+		{
+			switch (Priority)
+			{
+			case EHexCombatTargetPriority::ServantFirst:
+				return Target.Kind == EHexCombatUnitKind::Servant;
+			case EHexCombatTargetPriority::MasterFirst:
+				return Target.Kind == EHexCombatUnitKind::Master;
+			case EHexCombatTargetPriority::RegularFirst:
+				return Target.Kind == EHexCombatUnitKind::Regular && !Target.bIsElite;
+			case EHexCombatTargetPriority::EliteFirst:
+				return Target.bIsElite;
+			default:
+				return true;
+			}
+		};
+
+		bool bHasDesiredCategory = Priority == EHexCombatTargetPriority::Nearest;
+		if (!bHasDesiredCategory)
+		{
+			for (int32 TargetIndex = 0; TargetIndex < Units.Num(); ++TargetIndex)
+			{
+				if (IsAutoTargetable(ActorIndex, TargetIndex) && IsVisibleToActor(ActorIndex, TargetIndex)
+					&& IsDesiredCategory(Units[TargetIndex]))
+				{
+					bHasDesiredCategory = true;
+					break;
+				}
+			}
+		}
 
 		for (int32 TargetIndex = 0; TargetIndex < Units.Num(); ++TargetIndex)
 		{
-			if (!IsAutoTargetable(ActorIndex, TargetIndex))
+			if (!IsAutoTargetable(ActorIndex, TargetIndex) || !IsVisibleToActor(ActorIndex, TargetIndex))
 			{
 				continue;
 			}
 			const FHexCombatUnit& Target = Units[TargetIndex];
-			const double Distance = FVector2D::Distance(Actor.Position, Target.Position);
-			if (Distance > GetEffectiveVision(Actor, Target) + CombatEpsilon)
+			if (Priority != EHexCombatTargetPriority::Nearest && bHasDesiredCategory && !IsDesiredCategory(Target))
 			{
 				continue;
 			}
 
-			// 第一优先：玩家指定的优先敌方玩家。
-			const int32 FactionTier = (PreferredEnemy > 0 && Target.OwnerPlayerId == PreferredEnemy) ? 0 : 1;
-			// 第二优先：棋子类型。从者先打从者，非从者先打非从者。
-			const bool bTargetIsServant = Target.Kind == EHexCombatUnitKind::Servant;
-			const int32 KindTier = (bTargetIsServant == bActorIsServant) ? 0 : 1;
+			const double Distance = FVector2D::Distance(Actor.Position, Target.Position);
+			const int32 PreferredTier = (PreferredEnemy > 0 && Target.OwnerPlayerId == PreferredEnemy) ? 0 : 1;
+			// 规则 6.2：精英怪排在玩家单位之后（精英攻击者不会选到其他精英——同阵营）。
+			const int32 EliteTier = Target.bIsElite ? 1 : 0;
+			// 领主要求的棋子类型优先（从者先打从者、非从者先打非从者）；精英仍然最后。
+			int32 KindTier = 0;
+			if (Settings.bPreferSameClass && !bActorIsElite)
+			{
+				if (Target.bIsElite)
+				{
+					KindTier = 2;
+				}
+				else
+				{
+					const bool bTargetIsServant = Target.Kind == EHexCombatUnitKind::Servant;
+					KindTier = (bTargetIsServant == bActorIsServant) ? 0 : 1;
+				}
+			}
+			const int32 TypeOrder = Target.bIsElite ? 3
+				: (Target.Kind == EHexCombatUnitKind::Servant ? 0
+					: (Target.Kind == EHexCombatUnitKind::Master ? 1 : 2));
+			const float TargetHP = Target.HP;
+			const int32 TargetSeat = Target.OwnerPlayerId;
 
 			bool bBetter = false;
 			if (BestIndex == INDEX_NONE)
 			{
 				bBetter = true;
 			}
-			else if (FactionTier != BestFactionTier)
+			else if (PreferredTier != BestPreferredTier)
 			{
-				bBetter = FactionTier < BestFactionTier;
+				bBetter = PreferredTier < BestPreferredTier;
+			}
+			else if (EliteTier != BestEliteTier)
+			{
+				bBetter = EliteTier < BestEliteTier;
 			}
 			else if (KindTier != BestKindTier)
 			{
@@ -315,20 +518,44 @@ namespace
 			{
 				bBetter = true;
 			}
-			else if (FMath::Abs(Distance - BestDistance) <= CombatEpsilon && Target.UnitId < Units[BestIndex].UnitId)
+			else if (FMath::Abs(Distance - BestDistance) <= CombatEpsilon)
 			{
-				bBetter = true;
+				if (TypeOrder != BestTypeOrder)
+				{
+					bBetter = TypeOrder < BestTypeOrder;
+				}
+				else if (TargetHP < BestHP - 1.e-4f)
+				{
+					bBetter = true;
+				}
+				else if (FMath::Abs(TargetHP - BestHP) <= 1.e-4f)
+				{
+					if (TargetSeat != BestSeat)
+					{
+						bBetter = TargetSeat < BestSeat;
+					}
+					else if (Target.UnitId < Units[BestIndex].UnitId)
+					{
+						bBetter = true;
+					}
+				}
 			}
 
 			if (bBetter)
 			{
 				BestIndex = TargetIndex;
-				BestFactionTier = FactionTier;
+				BestFactionTier = PreferredTier;
+				BestPreferredTier = PreferredTier;
+				BestEliteTier = EliteTier;
 				BestKindTier = KindTier;
+				BestTypeOrder = TypeOrder;
 				BestDistance = Distance;
+				BestHP = TargetHP;
+				BestSeat = TargetSeat;
 			}
 		}
 
+		CurrentTargets[ActorIndex] = BestIndex;
 		return BestIndex;
 	}
 
@@ -345,15 +572,52 @@ namespace
 			return;
 		}
 
-		const float Actual = FMath::Min(Amount, Target.HP);
-		Target.HP = FMath::Max(0.f, Target.HP - Actual);
-		UnitResults[TargetIndex].DamageTaken += Actual;
-		if (SourceIndex >= 0 && SourceIndex < Units.Num())
+		float Actual = Amount;
+		if (SourceIndex >= 0 && SourceIndex < Units.Num() && Target.Kind == EHexCombatUnitKind::Servant)
 		{
-			UnitResults[SourceIndex].DamageDealt += Actual;
+			const float VsServant = Units[SourceIndex].DamageVsServantBonus;
+			if (VsServant > 0.f)
+			{
+				Actual = static_cast<float>(FMath::RoundToInt(Actual * (1.f + VsServant)));
+			}
+		}
+		float Reduction = Target.DamageReduction;
+		if (!FirstHitUsed[TargetIndex])
+		{
+			Reduction += Target.FirstHitDamageReduction;
+		}
+		FirstHitUsed[TargetIndex] = 1;
+		if (Reduction > 0.f)
+		{
+			Reduction = FMath::Clamp(Reduction, 0.f, 0.80f);
+			Actual = static_cast<float>(FMath::RoundToInt(Actual * (1.f - Reduction)));
+			if (Actual < 1.f)
+			{
+				Actual = 1.f;
+			}
 		}
 
-		AddEvent(EHexCombatEventType::Damage, EventTime, SourceIndex, TargetIndex, Actual);
+		// 护盾先于 HP 吸收。
+		if (Target.Shield > 0.f)
+		{
+			const float Absorbed = FMath::Min(Target.Shield, Actual);
+			Target.Shield -= Absorbed;
+			Actual -= Absorbed;
+		}
+		if (Actual <= 0.f)
+		{
+			return;
+		}
+
+		const float HPActual = FMath::Min(Actual, Target.HP);
+		Target.HP = FMath::Max(0.f, Target.HP - HPActual);
+		UnitResults[TargetIndex].DamageTaken += HPActual;
+		if (SourceIndex >= 0 && SourceIndex < Units.Num())
+		{
+			UnitResults[SourceIndex].DamageDealt += HPActual;
+		}
+
+		AddEvent(EHexCombatEventType::Damage, EventTime, SourceIndex, TargetIndex, HPActual);
 
 		if (Target.HP <= 0.f)
 		{
@@ -420,6 +684,25 @@ namespace
 		}
 
 		AddEvent(EHexCombatEventType::Downed, EventTime, SourceIndex, TargetIndex, 0.f, NewState);
+
+		// 规则 3.5 / 6.4：御主在 P3 阵亡时，其常规弈子立刻移除；实体从者变无主并惰性化
+		// （这里只冻结、不判死，交由 HexMatch 在本回合结束时按当时的实体/灵体状态转化）。
+		if (Target.Kind == EHexCombatUnitKind::Master && NewState == EHexCombatEndState::Dead)
+		{
+			for (int32 i = 0; i < Units.Num(); ++i)
+			{
+				if (i == TargetIndex || Units[i].OwnerPlayerId != Target.OwnerPlayerId || Units[i].Kind == EHexCombatUnitKind::Master)
+				{
+					continue;
+				}
+				Frozen[i] = 1;
+				if (Units[i].Kind == EHexCombatUnitKind::Regular)
+				{
+					Units[i].HP = 0.f;
+					States[i] = EHexCombatEndState::Dead;
+				}
+			}
+		}
 	}
 
 	void FHexBattleSimulation::StepCombatant(int32 ActorIndex, float Dt, float EventTime)
@@ -464,10 +747,17 @@ namespace
 
 		if (Cooldowns[ActorIndex] <= 0.f)
 		{
-			Cooldowns[ActorIndex] = Settings.AttackIntervalSeconds;
+			const float Interval = Actor.AttackInterval > 0.f ? Actor.AttackInterval : Settings.AttackIntervalSeconds;
+			Cooldowns[ActorIndex] = FMath::Clamp(Interval, 0.01f, 60.f);
 			++UnitResults[ActorIndex].Attacks;
 			AddEvent(EHexCombatEventType::Attack, EventTime, ActorIndex, TargetIndex);
-			DealDamage(ActorIndex, TargetIndex, Actor.ATK, EventTime);
+			float AttackDamage = Actor.ATK;
+			if (!FirstAttackUsed[ActorIndex] && Actor.FirstAttackMultiplier != 1.f)
+			{
+				AttackDamage *= Actor.FirstAttackMultiplier;
+			}
+			FirstAttackUsed[ActorIndex] = 1;
+			DealDamage(ActorIndex, TargetIndex, AttackDamage, EventTime);
 		}
 	}
 
@@ -691,8 +981,29 @@ namespace
 				}
 			}
 
+			bool bEndEarly = false;
+			if (Settings.bEndWhenOneSideRemains)
+			{
+				TSet<int32> SurvivingFactions;
+				for (int32 i = 0; i < Units.Num(); ++i)
+				{
+					if (States[i] == EHexCombatEndState::Alive && Units[i].HP > 0.f && !Frozen[i])
+					{
+						SurvivingFactions.Add(Units[i].FactionId);
+					}
+				}
+				if (SurvivingFactions.Num() <= 1)
+				{
+					bEndEarly = true;
+				}
+			}
+
 			Time += Dt;
 			++TickCount;
+			if (bEndEarly)
+			{
+				break;
+			}
 		}
 
 		Result.ElapsedSeconds = FMath::Min(Time, Settings.TimeLimitSeconds);

@@ -99,26 +99,40 @@ function Get-SimInt {
 }
 
 $toggles = [ordered]@{
-    bEnableFogOfWar = $true
-    bEnableTerrainHeight = $true
-    bEnableRegionBuff = $true
-    bEnableShop = $true
+    bEnableAirdrop = $true
+    bEnableAirdropMonsters = $true
+    bEnableAirdropCellMarking = $true
+    bEnableCellDestruction = $true
+    bEnableGrail = $true
+    bEnableGrailPush = $true
     bEnableEvents = $true
     bEnableResourceCells = $true
-    bEnableCellDestruction = $true
-    bEnableAirdrop = $true
-    bEnableGrail = $true
-    bEnableSeizure = $true
+    bEnableTerrainHeight = $true
+    bEnableFogOfWar = $true
     bEnableMasterReveal = $true
-    bEnableServantQuests = $true
+    bEnableMasterDetection = $true
+    bEnableSeizure = $true
+    bRequireActiveRevealForSeizure = $true
     bEnableSpiritForm = $true
+    bEnableSpiritHunt = $true
     bEnableCommandSpell = $true
+    bEnableShop = $true
+    bEnableServantQuests = $true
+    bEnableServants = $true
+    bEnableRegionBuff = $true
+    bEnableRegionShare = $true
+    bEnableInterest = $true
+    bEnableMasterRegen = $true
     bEnableAlliance = $true
-    bEnableServantSummon = $true
+    bAllowFixedTeams = $false
+    bEnableBotPlayers = $true
+    bEnableHardRoundCap = $true
     bEnableAutoBattle = $true
     bEnablePvE = $true
     bEnablePvP = $true
-    bEnableBots = $true
+    bDestructionOuterToGrail = $true
+    bDestructionRequireGrailConnectivity = $true
+    bDestructionKeepConnectedSkeleton = $true
 }
 
 $baseTime = [datetimeoffset]::Parse('2027-01-01T00:00:00+08:00', $Invariant)
