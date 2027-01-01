@@ -153,8 +153,8 @@ namespace HexContentInternal
 			}
 			{
 				FHexQuestDef Q = MakeQuest(FName(TEXT("Quest_Saber_Escort")), TEXT("护主之盾"),
-					TEXT("累计 8 个回合结束时，己方御主位于本从者 2 格内且本从者为实体态；奖励：最大生命 +40，守护光环（三阶段御主在 2 格内受伤 −20%）。"),
-					EHexQuestTracker::EscortRounds, 8);
+					TEXT("累计 6 个回合结束时，己方御主位于本从者 2 格内且本从者为实体态；奖励：最大生命 +40，守护光环（三阶段御主在 2 格内受伤 −20%）。"),
+					EHexQuestTracker::EscortRounds, 6);
 				Q.Rewards.Add(MakeStatEffect(EHexStat::MaxHPFlat, EHexStatMode::AddFlat, EHexStatScope::ThisServant, 40.f));
 				Q.Rewards.Add(MakeEffect(EHexEffectType::GrantMasterAuraDamageReduction, 2, 0, 0, 0.20f));
 				AddQuestCommonRewards(Q.Rewards);
@@ -162,8 +162,8 @@ namespace HexContentInternal
 			}
 			{
 				FHexQuestDef Q = MakeQuest(FName(TEXT("Quest_Saber_S2Damage")), TEXT("断魔之刃"),
-					TEXT("用白银斩击累计造成 150 点实际伤害；奖励：攻击 +6，白银斩击射程 +1、冷却 −1、对从者伤害 +25%。"),
-					EHexQuestTracker::S2Damage, 150);
+					TEXT("用白银斩击累计造成 120 点实际伤害；奖励：攻击 +6，白银斩击射程 +1、冷却 −1、对从者伤害 +25%。"),
+					EHexQuestTracker::S2Damage, 120);
 				Q.Rewards.Add(MakeStatEffect(EHexStat::AttackFlat, EHexStatMode::AddFlat, EHexStatScope::ThisServant, 6.f));
 				Q.Rewards.Add(MakeSkillModEffect(EHexSkillMod::RangeAdd, FName(TEXT("Skill_Saber_Strike")), 0.f, 1));
 				Q.Rewards.Add(MakeSkillModEffect(EHexSkillMod::CooldownAdd, FName(TEXT("Skill_Saber_Strike")), 0.f, -1));
@@ -227,8 +227,8 @@ namespace HexContentInternal
 			}
 			{
 				FHexQuestDef Q = MakeQuest(FName(TEXT("Quest_Lancer_Hits")), TEXT("连突"),
-					TEXT("用贯穿之枪累计命中 8 个敌方单位（主目标与溅射各计 1）；奖励：攻击 +8，贯穿之枪冷却 −1、射程 +1。"),
-					EHexQuestTracker::S2Hits, 8);
+					TEXT("用贯穿之枪累计命中 6 个敌方单位（主目标与溅射各计 1）；奖励：攻击 +8，贯穿之枪冷却 −1、射程 +1。"),
+					EHexQuestTracker::S2Hits, 6);
 				Q.Rewards.Add(MakeStatEffect(EHexStat::AttackFlat, EHexStatMode::AddFlat, EHexStatScope::ThisServant, 8.f));
 				Q.Rewards.Add(MakeSkillModEffect(EHexSkillMod::CooldownAdd, FName(TEXT("Skill_Lancer_Pierce")), 0.f, -1));
 				Q.Rewards.Add(MakeSkillModEffect(EHexSkillMod::RangeAdd, FName(TEXT("Skill_Lancer_Pierce")), 0.f, 1));
@@ -237,8 +237,8 @@ namespace HexContentInternal
 			}
 			{
 				FHexQuestDef Q = MakeQuest(FName(TEXT("Quest_Lancer_MultiHit")), TEXT("破阵"),
-					TEXT("贯穿之枪单次命中 ≥2 个敌方单位累计 3 次；奖励：攻击 +4，主目标系数 1.5→1.75、溅射 0.6→0.9、溅射目标数 +1。"),
-					EHexQuestTracker::S2MultiHitCasts, 3);
+					TEXT("贯穿之枪单次命中 ≥2 个敌方单位累计 2 次；奖励：攻击 +4，主目标系数 1.5→1.75、溅射 0.6→0.9、溅射目标数 +1。"),
+					EHexQuestTracker::S2MultiHitCasts, 2);
 				Q.Rewards.Add(MakeStatEffect(EHexStat::AttackFlat, EHexStatMode::AddFlat, EHexStatScope::ThisServant, 4.f));
 				Q.Rewards.Add(MakeSkillModEffect(EHexSkillMod::DamageCoefSet, FName(TEXT("Skill_Lancer_Pierce")), 1.75f));
 				Q.Rewards.Add(MakeSkillModEffect(EHexSkillMod::SplashCoefSet, FName(TEXT("Skill_Lancer_Pierce")), 0.9f));
@@ -302,8 +302,8 @@ namespace HexContentInternal
 			}
 			{
 				FHexQuestDef Q = MakeQuest(FName(TEXT("Quest_Caster_Events")), TEXT("博识"),
-					TEXT("己方累计触发 4 个事件格；奖励：最大生命 +30，星之壁护盾 8→20、范围 3→5 格。"),
-					EHexQuestTracker::EventsTriggeredByOwner, 4);
+					TEXT("己方累计触发 6 个事件格；奖励：最大生命 +30，星之壁护盾 8→20、范围 3→5 格。"),
+					EHexQuestTracker::EventsTriggeredByOwner, 6);
 				Q.Rewards.Add(MakeStatEffect(EHexStat::MaxHPFlat, EHexStatMode::AddFlat, EHexStatScope::ThisServant, 30.f));
 				Q.Rewards.Add(MakeSkillModEffect(EHexSkillMod::ShieldAmountSet, FName(TEXT("Skill_Caster_StarWall")), 0.f, 20));
 				Q.Rewards.Add(MakeSkillModEffect(EHexSkillMod::ShieldRangeSet, FName(TEXT("Skill_Caster_StarWall")), 0.f, 5));
@@ -312,8 +312,8 @@ namespace HexContentInternal
 			}
 			{
 				FHexQuestDef Q = MakeQuest(FName(TEXT("Quest_Caster_Skills")), TEXT("研习"),
-					TEXT("本从者累计使用主动技能（星图/星辰坠落）7 次；奖励：攻击 +6，星图与星辰坠落冷却各 −1。"),
-					EHexQuestTracker::SkillsUsed, 7);
+					TEXT("本从者累计使用主动技能（星图/星辰坠落）10 次；奖励：攻击 +6，星图与星辰坠落冷却各 −1。"),
+					EHexQuestTracker::SkillsUsed, 10);
 				Q.Rewards.Add(MakeStatEffect(EHexStat::AttackFlat, EHexStatMode::AddFlat, EHexStatScope::ThisServant, 6.f));
 				Q.Rewards.Add(MakeSkillModEffect(EHexSkillMod::CooldownAdd, FName(TEXT("Skill_Caster_StarChart")), 0.f, -1));
 				Q.Rewards.Add(MakeSkillModEffect(EHexSkillMod::CooldownAdd, FName(TEXT("Skill_Caster_Starfall")), 0.f, -1));

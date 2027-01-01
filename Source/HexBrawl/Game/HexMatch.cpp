@@ -7388,8 +7388,14 @@ bool FHexMatch::BotTakeAction(int32 Seat)
 			if (!Want.IsNone() && FindServantDef(Want))
 			{
 				FHexCoord Cell;
+				// 确定性轮换三个专属任务，避免全 bot 自动局永远只测 QuestIndex=0。
+				int32 QuestIndex = (Seat - 1 + Seed) % 3;
+				if (QuestIndex < 0)
+				{
+					QuestIndex += 3;
+				}
 				if (FindBotPlacementCell(*this, Seat, Rules.SummonRange, Goal, Cell)
-					&& SummonServant(Seat, Want, Cell, 0))
+					&& SummonServant(Seat, Want, Cell, QuestIndex))
 				{
 					return true;
 				}
