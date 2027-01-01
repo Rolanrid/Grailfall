@@ -130,4 +130,6 @@ struct FHexRules
 
 	// ---------------- 其它 ----------------
 	float HexRadius = 100.f;                // 厘米：格心到顶点
+	int32 SpawnCandidateMinSeparation = 6;  // 7 个出生候选两两最少间隔（六角距离，硬下限；目标 ≥8）
+	bool bSpawnCandidateAtSkeletonTip = true; // 出生候选放在该区 10% 骨架触角远端
 };
