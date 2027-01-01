@@ -125,7 +125,7 @@
   - 第 3 行 13px `(860, 1014, 470, 20)`：`HP 120/120 · 攻击 34 · 射程 2 · 视野 3`；
   - 第 4 行 12px 次色 `(860, 1036, 470, 18)`：当前状态（`已部署` / `灵体化（2 回合）` / `新部署本回合不能移动` / `未部署`）。
   - 按钮（仅在有选中且可用时出现/可点）：
-    - `部署 / 收回 [R]`：`(1344, 1000, 84, 38)`；备战栏选中 → 部署（需合法：御主附近、本回合规则等）；场上选中 → 收回备战栏（若规则允许）；不合法时禁用。
+    - `部署 R`：`(1344, 1000, 84, 38)`；备战栏选中 → 部署（需合法：御主附近、本回合规则等）；不合法时禁用。场上单位的"收回"（`RecoverUnit`）需要"选中场上单位"的模型，当前代码层暂未接，按钮只做部署。
     - `出售 [X]`：`(1436, 1000, 84, 38)`；只对备战栏单位可用；场上单位灰掉。
   - 未选中时：显示一行 13px 次色提示 `左键选中备战单位或场上弈子`，两按钮隐藏。
 - 数据源：已部署数、魔法储量、备战栏 8 项、当前选中对象（类型/名称/等级/HP/攻击/射程/视野/状态/是否可部署或收回/是否可出售）。
@@ -201,7 +201,7 @@
 | `HudShopCard0..4` | (1568, 340+116i, 328, 108) | 常驻（悬停用） | 仅悬停详情；不直接购买（可选：选中卡片） |
 | `HudShopRefresh` | (1568, 936, 328, 44) | 魔力 ≥ 2 | 扣 2 魔力，重刷 5 张货架 |
 | `HudBackupSlot0..7` | (200+80i, 982, 72, 72) | 常驻 | 左键选中该格；右键出售；再点棋盘部署 |
-| `HudDeployBtn` | (1344, 1000, 84, 38) | 有选中，且可部署/可收回 | 部署到合法格或收回备战栏 |
+| `HudDeployBtn` | (1344, 1000, 84, 38) | 选中的备战单位可部署（P1、储量未满等） | 进入部署落点选择，再调 `DeployUnit`（收回待接） |
 | `HudSellBtn` | (1436, 1000, 84, 38) | 选中项在备战栏且可出售 | 出售选中备战单位 |
 | `HudMinimap` | (1640, 104, 256, 156) | 常驻（事件/帮助打开时不行） | 左键/拖动移动镜头 |
 | `HudCombatLog` | (16, 688, 392, 248) | 常驻 | 仅滚轮翻日志；左键不消费世界点击 |
@@ -233,7 +233,7 @@
 | 鼠标右键 | 备战格出售；其他取消选择 | 需要在 PC 加 `EKeys::RightMouseButton` |
 | 鼠标滚轮 | 相机缩放；在日志区滚日志 | 现有相机缩放逻辑保留 |
 | `D` | 刷新商店（2 魔力） | 等价于刷新按钮；禁用时不响应 |
-| `R` | 部署 / 收回选中单位 | 等价于部署按钮；仅合法时 |
+| `R` | 部署选中的备战单位 | 等价于部署按钮；收回待接 |
 | `X` | 出售选中的备战单位 | 仅备战单位；场上单位不可售 |
 | `Esc` | 关闭帮助 / 取消选中 / 关闭非强制面板 | 事件强制选择时不关闭 |
 | `F1` | 打开/关闭帮助 | 也可点顶栏 `?` |
@@ -307,3 +307,75 @@ struct FHexUIRect
 - [ ] 缩放后（4K/2K/16:10）文字与命中区等比一致，无错位。
 - [ ] 贴图缺失时纯色兜底仍可完成全部操作。
 - [ ] 顶栏字段齐全：回合/阶段/倒计时、魔力、等级+经验、魅力、令咒；右上小地图、左上区域信息、悬停格子 tooltip、阶段提示、事件三选一、战斗日志全部存在。
+
+## 12. 代码落地（`Source/HexBrawl/UI/HexMatchUI.h` / `HexMatchUI.cpp`）
+
+> 由绘实现；纯 C++ 命名空间 + 普通结构，不使用 UObject / 蓝图。`HexHUD.cpp` 与 `HexPlayerController.cpp` 由 lead 接线。
+
+### 12.1 对外接口（namespace `HexUI`）
+
+```cpp
+// 绘制（7 参数版本等价于传默认 FHexUIState）
+void Draw(AHUD* Hud, const FHexMatch& Match, int32 Seat, const FHexHoverTileInfo& Hover,
+          const FVector2D& MouseViewPos, int32 ViewW, int32 ViewH);
+void Draw(..., const FHexUIState& State);        // 推荐：带选中/帮助状态
+
+// 命中检测（只处理鼠标左键）
+FHexUIHit HitTest(const FVector2D& MouseViewPos, int32 ViewW, int32 ViewH,
+                  const FHexMatch& Match, int32 Seat);
+FHexUIHit HitTest(..., const FHexUIState& State);
+
+FHexUIHit { EHexUIHitKind Kind; int32 Index; }
+
+// 可选辅助
+void DrawTooltip(AHUD*, const FHexMatch&, int32 Seat, const FHexHoverTileInfo&,
+                 const FVector2D& MouseViewPos, int32 ViewW, int32 ViewH);
+int32 GetRefreshCost(const FHexMatch& Match, int32 Seat);
+bool MinimapViewToWorld(const FHexMatch&, const FVector2D&, int32, int32, FVector& OutWorld);
+```
+
+`ViewW/ViewH` 用 `AHexHUD` 的 `Canvas->SizeX/SizeY`；`MouseViewPos` 用 `GetMousePosition` 的视口像素坐标。内部按 1920×1080 等比缩放，Draw 与 HitTest 共用同一映射。
+
+### 12.2 `FHexUIState`（FHexMatch 没有的 UI 侧状态，由 lead 维护）
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `SelectedBenchIndex` | `INDEX_NONE` | 点中 `BenchSlot` 后写入；驱动选中信息、部署/出售按钮与 HitTest |
+| `bShowHelp` | `false` | 点中 `Help` 后取反；为 true 时帮助遮罩盖全屏（关闭用 `HelpClose` 或 Esc） |
+| `bDrawTooltips` | `true` | Draw 末尾自动画 tooltip；设 false 时自行调用 `DrawTooltip` |
+
+### 12.3 `EHexUIHitKind` 与接线
+
+| Kind | Index | lead 侧动作 |
+|---|---|---|
+| `None` | — | 不消费，落到棋盘格 |
+| `Blocked` | — | 吞掉点击（UI 面板空白、禁用按钮、事件遮罩等） |
+| `ShopBuy` | 货架 0..4 | `Match.BuyOffer(Seat, Index)` |
+| `ShopRefresh` | — | `Match.RefreshShop(Seat)` |
+| `BenchSlot` | 0..7 | `State.SelectedBenchIndex = Index`（空格设 `INDEX_NONE`）；若为空则清空 |
+| `Deploy` | 选中的备战下标 | 进入部署落点选择；点地图格后 `Match.DeployUnit(Seat, Bench[Index].Uid, Target)` |
+| `Sell` | 选中的备战下标 | `Match.SellBenchItem(Seat, Index)` |
+| `EventOption` / `EventConfirm` | 选项 0..2 | 两者都可调 `Match.ChoosePendingEvent(Seat, Index)`（整卡 / "选择"按钮） |
+| `Help` | — | `State.bShowHelp = !State.bShowHelp`（或 F1 同样） |
+| `HelpClose` | — | `State.bShowHelp = false` |
+| `Minimap` | — | `HexUI::MinimapViewToWorld(...)` → 移动镜头中心 |
+
+优先级：帮助遮罩 > 事件模态 > 购买按钮 > 刷新 > 备战格 > 部署/出售 > 小地图 > 帮助按钮 > 拦截区 > 棋盘。禁用状态的按钮不会返回动作类 Kind（最终落到 `Blocked`）。事件选项会先做代价预检（魔力/令咒/备战空位/从者），不可选项不返回命中。
+
+### 12.4 已实现范围
+
+- 顶栏：回合（含存活数）、阶段、倒计时 + 进度条（最后 10 秒变红）、魔力、等级 + 经验条（累计经验换算为当前级内进度）+ 魔法储量、魅力、令咒 3 枚、圣杯状态（未揭示/已揭示/关闭/终局）、预告毁灭格数、座位标识与暴露/AI 状态、帮助按钮。
+- 商店：5 张货架卡（名称、类型标签、费用、购买按钮）；禁用态文案：已售出/魔力不足/备战已满/已拥有/当前阶段/商店已关闭/待选事件；刷新按钮显示当前刷新费用（商业街折扣）；悬停卡片显示详情 tooltip。
+- 底部：部署数 / 魔法储量上限、备战栏 8 格（短名、类型色、费用、选中描边）、选中信息（弈子属性/特性或道具说明、购入与出售返还）、部署/出售按钮（禁用灰色，理由在按钮文案或 tooltip 中）。
+- 左侧区域卡：悬停格区域（无悬停时显示御主所在区域）、`HexContent::FindRegion` 的区域加成文字、格型、事件类型、高度、标记（圣杯格/圣杯已揭示/预告毁灭/已毁/高级资源/精英怪/出生点）、坐标与占用数。
+- 战斗日志：`Match.EventLog` 最近 6 条（含"被拒绝"的行标红）；阶段横幅：静态显示当前阶段与上限；事件三选一：读取 `Player.bHasPendingEvent` 与 `PendingEvent`（含 10 秒自动选择倒计时与 8 张区域加成帮助遮罩）；小地图：按当前相机朝向（Pitch -90 / Yaw 0）投影，只画己方御主/从者/已部署单位与已揭示圣杯，预告毁灭格标红。
+- Tooltip：悬停格（加成/高度/坐标/标记/占用）与悬停商店卡（类型/费用/属性或说明/禁用原因），越界自动夹在屏幕内。
+
+### 12.5 未实现 / 需 lead 注意
+
+- 场上单位选中与"收回备战栏"（`RecoverUnit`）未接：当前 State 只记录备战格下标；需要时可扩展 `FHexUIState.SelectedFieldUid`（本轮未做）。
+- 右键出售、D/R/X/Esc/F1 热键不在 `HitTest` 内（HitTest 仅鼠标左键），由 lead 在 PlayerController 处理；UI 画了提示文字。
+- 小地图拖动、战斗日志滚轮滚动未实现（当前固定显示最近 6 条）；帮助按钮的开关状态由 `State.bShowHelp` 承载，UI 自身无状态。
+- `GetRefreshCost` 复现了 `HexMatch.cpp` 内部刷新费用规则（含商业街 −1 与最低费用）；对局引擎暂无公开查询，若规则改动需同步该函数。
+- 小地图朝向按当前棋盘相机（Pitch -90 / Yaw 0）对齐；若 lead 后续改相机朝向，改 `HexMatchUI.cpp` 的 `MapPlanePos` 一处即可（`MinimapViewToWorld` 同步）。
+- 尚未由绘编译；lead 反馈的 6 处 `C2397`（`FRect{PV.X...}` 由 `FVector2D` double 窄化到 float）已改为先取 `const float PX/PY` 再初始化，另把 `Text` 测量结果与 tooltip 鼠标坐标做了显式 float 转换。

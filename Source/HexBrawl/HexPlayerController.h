@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
+#include "UI/HexMatchUI.h"
 #include "HexPlayerController.generated.h"
 
 class AHexGameMode;
@@ -36,6 +37,13 @@ public:
 	/** 带夹具设计的自动对局：Design 可为 baseline / servant-rotate / seat-mirror（后两者每局每席固定轮转三名从者，各两次） */
 	UFUNCTION(Exec)
 	void HexAutoGamesDesign(int32 Count, int32 Seed, const FString& Design);
+
+	/** 玩家（座位 1）的 UI 侧状态：选中的备战格、帮助遮罩等 */
+	HexUI::FHexUIState UIState;
+	/** 部署落点模式：点「部署」后为 true，下一次点棋盘格会尝试 DeployUnit */
+	bool bDeployPending = false;
+	/** 当前选中的场上单位 Uid（御主/从者/常规弈子） */
+	int32 SelectedFieldUid = INDEX_NONE;
 
 private:
 	void HexAutoGamesInternal(int32 Count, int32 Seed, const FString& Design);

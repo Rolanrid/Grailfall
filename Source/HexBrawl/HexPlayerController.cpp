@@ -71,6 +71,14 @@ void AHexPlayerController::PlayerTick(float DeltaTime)
 	{
 		return;
 	}
+	FHexMatch& Match = GM->GetMatch();
+
+	int32 ViewW = 0;
+	int32 ViewH = 0;
+	GetViewportSize(ViewW, ViewH);
+	float MX = 0.f;
+	float MY = 0.f;
+	const bool bHasMouse = GetMousePosition(MX, MY);
 
 	FVector GroundPoint;
 	const bool bOnPlane = CursorToGround(GroundPoint);
@@ -93,13 +101,20 @@ void AHexPlayerController::PlayerTick(float DeltaTime)
 		GM->UpdateHover(false, FHexCoord());
 	}
 
-	// 左键点格子
-	if (WasInputKeyJustPressed(EKeys::LeftMouseButton) && bOnPlane)
+	// 鼠标移到屏幕边缘：平移镜头（RTS 式）
+	if (ViewW > 0 && ViewH > 0 && bHasMouse)
 	{
-		const FHexCoord ClickCoord = GM->WorldToHex(GroundPoint);
-		if (GM->IsOnBoard(ClickCoord))
+		const float Edge = 14.f;
+		const float Speed = GM->GetCameraOrtho() * 0.9f * DeltaTime;
+		float PanX = 0.f;
+		float PanY = 0.f;
+		if (MX <= Edge)      { PanY -= Speed; }
+		if (MX >= ViewW - Edge) { PanY += Speed; }
+		if (MY <= Edge)      { PanX += Speed; }
+		if (MY >= ViewH - Edge) { PanX -= Speed; }
+		if (PanX != 0.f || PanY != 0.f)
 		{
-			GM->HandleTileClick(ClickCoord);
+			GM->PanCamera(PanX, PanY);
 		}
 	}
 
@@ -113,49 +128,163 @@ void AHexPlayerController::PlayerTick(float DeltaTime)
 		GM->ZoomCamera(450.f);
 	}
 
-	// 鼠标移到屏幕边缘：平移镜头（和 RTS / MOBA 一样）
+	// 左键：先判 UI，再落到棋盘
+	if (WasInputKeyJustPressed(EKeys::LeftMouseButton) && bHasMouse)
 	{
-		int32 ViewW = 0;
-		int32 ViewH = 0;
-		GetViewportSize(ViewW, ViewH);
-		float MX = 0.f;
-		float MY = 0.f;
-		if (ViewW > 0 && ViewH > 0 && GetMousePosition(MX, MY))
+		const FVector2D MousePos(static_cast<float>(MX), static_cast<float>(MY));
+		const HexUI::FHexUIHit Hit = HexUI::HitTest(MousePos, ViewW, ViewH, Match, 1, UIState);
+		if (Hit.IsNone())
 		{
-			const float Edge = 14.f;
-			const float Speed = GM->GetCameraOrtho() * 0.9f * DeltaTime;
-			float PanX = 0.f; // 屏幕上是上/下（世界 +X / -X）
-			float PanY = 0.f; // 屏幕上是右/左（世界 +Y / -Y）
-			if (MX <= Edge)      { PanY -= Speed; }
-			if (MX >= ViewW - Edge) { PanY += Speed; }
-			if (MY <= Edge)      { PanX += Speed; }
-			if (MY >= ViewH - Edge) { PanX -= Speed; }
-			if (PanX != 0.f || PanY != 0.f)
+			if (bOnPlane)
 			{
-				GM->PanCamera(PanX, PanY);
+				const FHexCoord ClickCoord = GM->WorldToHex(GroundPoint);
+				if (GM->IsOnBoard(ClickCoord))
+				{
+					FHexMatchPlayer* P = Match.GetPlayer(1);
+					bool bHandled = false;
+					if (P)
+					{
+						// 部署落点模式
+						if (bDeployPending && UIState.SelectedBenchIndex != INDEX_NONE
+							&& P->Bench.IsValidIndex(UIState.SelectedBenchIndex)
+							&& P->Bench[UIState.SelectedBenchIndex].Kind == EHexMatchBenchKind::Unit)
+						{
+							const int32 Uid = P->Bench[UIState.SelectedBenchIndex].Uid;
+							if (Match.DeployUnit(1, Uid, ClickCoord))
+							{
+								bDeployPending = false;
+								UIState.SelectedBenchIndex = INDEX_NONE;
+							}
+							bHandled = true;
+						}
+						if (!bHandled)
+						{
+							// 点己方单位 → 选中；否则让已选中的单位移动过去
+							int32 FoundUid = INDEX_NONE;
+							if (P->MasterUid != INDEX_NONE && P->MasterCoord == ClickCoord) { FoundUid = P->MasterUid; }
+							if (P->bHasServant && !P->Servant.State.bPermanentlyDead && P->Servant.Coord == ClickCoord) { FoundUid = P->Servant.Uid; }
+							for (const FHexMatchUnit& U : P->Units)
+							{
+								if (U.bDeployed && U.Coord == ClickCoord) { FoundUid = U.Uid; }
+							}
+							if (FoundUid != INDEX_NONE)
+							{
+								SelectedFieldUid = FoundUid;
+							}
+							else if (SelectedFieldUid != INDEX_NONE)
+							{
+								Match.SetMoveIntent(1, SelectedFieldUid, ClickCoord);
+							}
+						}
+					}
+				}
+			}
+		}
+		else
+		{
+			switch (Hit.Kind)
+			{
+			case HexUI::EHexUIHitKind::ShopBuy:
+				Match.BuyOffer(1, Hit.Index);
+				UIState.SelectedBenchIndex = INDEX_NONE;
+				bDeployPending = false;
+				break;
+			case HexUI::EHexUIHitKind::ShopRefresh:
+				Match.RefreshShop(1);
+				break;
+			case HexUI::EHexUIHitKind::BenchSlot:
+				UIState.SelectedBenchIndex = Hit.Index;
+				bDeployPending = false;
+				break;
+			case HexUI::EHexUIHitKind::Deploy:
+				if (UIState.SelectedBenchIndex != INDEX_NONE)
+				{
+					if (const FHexMatchPlayer* P = Match.GetPlayer(1))
+					{
+						if (P->Bench.IsValidIndex(UIState.SelectedBenchIndex) && P->Bench[UIState.SelectedBenchIndex].Kind == EHexMatchBenchKind::Unit)
+						{
+							bDeployPending = true;
+						}
+					}
+				}
+				break;
+			case HexUI::EHexUIHitKind::Sell:
+				if (UIState.SelectedBenchIndex != INDEX_NONE)
+				{
+					if (Match.SellBenchItem(1, UIState.SelectedBenchIndex))
+					{
+						UIState.SelectedBenchIndex = INDEX_NONE;
+						bDeployPending = false;
+					}
+				}
+				break;
+			case HexUI::EHexUIHitKind::EventOption:
+			case HexUI::EHexUIHitKind::EventConfirm:
+				Match.ChoosePendingEvent(1, Hit.Index);
+				UIState.SelectedBenchIndex = INDEX_NONE;
+				break;
+			case HexUI::EHexUIHitKind::Help:
+				UIState.bShowHelp = !UIState.bShowHelp;
+				break;
+			case HexUI::EHexUIHitKind::HelpClose:
+				UIState.bShowHelp = false;
+				break;
+			case HexUI::EHexUIHitKind::Minimap:
+				break;
+			default:
+				break;
 			}
 		}
 	}
 
-	// 数字键 1-6 选棋子
-	static const FKey NumberKeys[6] = {
-		EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six
-	};
-	for (int32 i = 0; i < 6; ++i)
+	// 右键：卖掉选中的备战格
+	if (WasInputKeyJustPressed(EKeys::RightMouseButton) && bHasMouse && UIState.SelectedBenchIndex != INDEX_NONE)
 	{
-		if (WasInputKeyJustPressed(NumberKeys[i]))
+		const FVector2D MousePos(static_cast<float>(MX), static_cast<float>(MY));
+		const HexUI::FHexUIHit Hit = HexUI::HitTest(MousePos, ViewW, ViewH, Match, 1, UIState);
+		if (Hit.Kind == HexUI::EHexUIHitKind::BenchSlot)
 		{
-			GM->SelectUnit(i);
+			UIState.SelectedBenchIndex = Hit.Index;
+			if (Match.SellBenchItem(1, Hit.Index))
+			{
+				UIState.SelectedBenchIndex = INDEX_NONE;
+				bDeployPending = false;
+			}
 		}
 	}
 
-	// 键盘单步：方向键 + Q/E（六个方向）
-	if (WasInputKeyJustPressed(EKeys::Up))    { GM->StepSelected(0, -1); }
-	if (WasInputKeyJustPressed(EKeys::Down))  { GM->StepSelected(0, 1); }
-	if (WasInputKeyJustPressed(EKeys::Left))  { GM->StepSelected(-1, 0); }
-	if (WasInputKeyJustPressed(EKeys::Right)) { GM->StepSelected(1, 0); }
-	if (WasInputKeyJustPressed(EKeys::Q))     { GM->StepSelected(-1, 1); }
-	if (WasInputKeyJustPressed(EKeys::E))     { GM->StepSelected(1, -1); }
+	// 热键：D 刷新 / R 部署 / X 出售 / Esc 清选中 / F1 帮助 / 空格 就绪
+	if (WasInputKeyJustPressed(EKeys::D)) { Match.RefreshShop(1); }
+	if (WasInputKeyJustPressed(EKeys::R))
+	{
+		if (UIState.SelectedBenchIndex != INDEX_NONE)
+		{
+			if (const FHexMatchPlayer* P = Match.GetPlayer(1))
+			{
+				if (P->Bench.IsValidIndex(UIState.SelectedBenchIndex) && P->Bench[UIState.SelectedBenchIndex].Kind == EHexMatchBenchKind::Unit)
+				{
+					bDeployPending = !bDeployPending;
+				}
+			}
+		}
+	}
+	if (WasInputKeyJustPressed(EKeys::X))
+	{
+		if (UIState.SelectedBenchIndex != INDEX_NONE && Match.SellBenchItem(1, UIState.SelectedBenchIndex))
+		{
+			UIState.SelectedBenchIndex = INDEX_NONE;
+			bDeployPending = false;
+		}
+	}
+	if (WasInputKeyJustPressed(EKeys::Escape))
+	{
+		UIState.SelectedBenchIndex = INDEX_NONE;
+		UIState.bShowHelp = false;
+		bDeployPending = false;
+		SelectedFieldUid = INDEX_NONE;
+	}
+	if (WasInputKeyJustPressed(EKeys::F1)) { UIState.bShowHelp = !UIState.bShowHelp; }
+	if (WasInputKeyJustPressed(EKeys::SpaceBar)) { Match.SetReady(1, true); }
 }
 
 void AHexPlayerController::HexClickTile(int32 Q, int32 R)

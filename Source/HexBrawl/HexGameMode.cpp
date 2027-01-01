@@ -69,6 +69,8 @@ void AHexGameMode::StartMatchDemo()
 	FHexMatchStartParams P;
 	P.Seed = GameSeed;
 	P.PlayerCount = 6;
+	// 座位 1 = 玩家（手动），座位 2..6 = bot
+	P.BotSeats = { 0, 1, 1, 1, 1, 1 };
 	Match.StartMatch(P);
 	Match.BeginRound(1);
 	AutoStepAccum = 0.f;
@@ -80,14 +82,48 @@ void AHexGameMode::TickMatch(float DeltaSeconds)
 	{
 		return;
 	}
-	AutoStepAccum += DeltaSeconds;
-	// 观战演示：每 1.2 秒推进一个阶段（全 bot 自动行动）
-	if (AutoStepAccum >= 1.2f)
+
+	const bool bPlanning = (Match.Phase == EHexMatchPhase::P1 || Match.Phase == EHexMatchPhase::P2);
+
+	// 座位 2..6 的 bot 在 P1/P2 自己行动；行动完直接标就绪
+	for (int32 Seat = 2; Seat <= Match.PlayerCount; ++Seat)
 	{
-		AutoStepAccum = 0.f;
-		Match.AutoPlayStep(1000.f);
-		SyncTokens();
+		if (const FHexMatchPlayer* P = Match.GetPlayer(Seat))
+		{
+			if (P->bBot && !P->bEliminated)
+			{
+				int32 Guard = 0;
+				while (Match.BotTakeAction(Seat) && ++Guard < 200) {}
+				if (bPlanning)
+				{
+					Match.SetReady(Seat, true);
+				}
+			}
+		}
 	}
+
+	// 全部存活玩家都就绪 → 立刻推进阶段（不等倒计时）
+	if (bPlanning)
+	{
+		bool bAllReady = Match.Players.Num() > 0;
+		for (const FHexMatchPlayer& P : Match.Players)
+		{
+			if (!P.bEliminated && !P.bReady)
+			{
+				bAllReady = false;
+				break;
+			}
+		}
+		if (bAllReady)
+		{
+			Match.AdvancePhase();
+			SyncTokens();
+			return;
+		}
+	}
+
+	Match.Tick(DeltaSeconds);
+	SyncTokens();
 }
 
 void AHexGameMode::SyncTokens()

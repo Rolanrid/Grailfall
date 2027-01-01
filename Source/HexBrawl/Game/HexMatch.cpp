@@ -2491,6 +2491,49 @@ namespace
 		CU.Shield = U.Shield;
 		CU.DamageReduction = U.DamageReduction;
 		CU.DamageVsServantBonus = U.DamageVsServantBonus;
+		CU.bSurviveLethalUsed = U.bSurviveLethalUsed;
+		if (const FHexUnitDef* Def = HexContent::FindUnit(U.DefId))
+		{
+			const FHexEffectDef& Trait = Def->Trait;
+			switch (Trait.Type)
+			{
+			case EHexEffectType::DeathExplodeNearest:
+				CU.DeathExplodeDamage = static_cast<float>(Trait.IntA);
+				CU.DeathExplodeRangeCells = Trait.IntB;
+				break;
+			case EHexEffectType::SurviveLethalOncePerGame:
+				CU.bSurviveLethalOncePerGame = true;
+				break;
+			case EHexEffectType::OnHitIncreaseDamageTaken:
+				CU.OnHitDamageTakenBonus = Trait.ValueA;
+				CU.OnHitMaxStacks = Trait.IntA;
+				break;
+			case EHexEffectType::RegionConditionalRangeSpeed:
+			{
+				const FHexRegion* Region = FindRegionAt(M, U.Coord);
+				const FHexRegionDef* RegionDef = Region ? ContentRegionDefForType(Region->Type) : nullptr;
+				if (RegionDef && RegionDef->Id == Trait.RefId)
+				{
+					CU.Range += static_cast<float>(Trait.IntA);
+					CU.MoveSpeed *= (1.f + Trait.ValueA);
+				}
+				break;
+			}
+			case EHexEffectType::FarDamageBonus:
+				CU.FarDamageBonus = Trait.ValueA;
+				CU.FarDamageRangeCells = Trait.IntA;
+				break;
+			case EHexEffectType::HealOnKillPercent:
+				CU.HealOnKillPercent = Trait.ValueA;
+				break;
+			case EHexEffectType::LethalImmuneOncePerP3:
+				CU.bLethalImmuneOncePerP3 = true;
+				CU.LethalImmuneHealPercent = Trait.ValueA;
+				break;
+			default:
+				break;
+			}
+		}
 		int32 Vision = U.VisionCells;
 		if (M.Rules.bEnableRegionBuff)
 		{
@@ -2685,6 +2728,24 @@ namespace
 				}
 				continue;
 			}
+			if (TargetResult->Kind == EHexCombatUnitKind::Regular && M.Players.IsValidIndex(TargetOwner - 1)
+				&& !M.Players[TargetOwner - 1].bEliminated)
+			{
+				for (const FHexMatchUnit& Unit : M.Players[TargetOwner - 1].Units)
+				{
+					if (Unit.Uid == TargetResult->UnitId)
+					{
+						if (const FHexUnitDef* Def = HexContent::FindUnit(Unit.DefId))
+						{
+							if (Def->Trait.Type == EHexEffectType::DeathGrantMagic)
+							{
+								M.Players[TargetOwner - 1].Mana += Def->Trait.IntA;
+							}
+						}
+						break;
+					}
+				}
+			}
 			if (TargetResult->Kind == EHexCombatUnitKind::Regular && Event.EndState == EHexCombatEndState::Dead)
 			{
 				ActorPlayer.Mana += 1;
@@ -2781,6 +2842,10 @@ namespace
 				else
 				{
 					P.Units[UnitIndex].HP = FMath::Clamp(CR.RemainingHP, 0.f, FMath::Max(1.f, P.Units[UnitIndex].MaxHP));
+					if (CR.bUsedSurviveLethal)
+					{
+						P.Units[UnitIndex].bSurviveLethalUsed = true;
+					}
 				}
 				break;
 			}
@@ -5281,9 +5346,19 @@ namespace
 			{
 				return 0.f;
 			}
+			const FHexUnitDef* Def = HexContent::FindUnit(U->DefId);
 			float Damage = ApplyDamageReduction(RawDamage, U->DamageReduction);
 			Damage = AbsorbShield(U->Shield, Damage);
-			if (Damage > 0.f)
+			const float HPBefore = U->HP;
+			const bool bWouldBeLethal = Damage > 0.f && Damage >= HPBefore;
+			if (bWouldBeLethal && Def && Def->Trait.Type == EHexEffectType::SurviveLethalOncePerGame && !U->bSurviveLethalUsed)
+			{
+				// 每局第一次致命伤害：以 1 HP 存活（P2 技能/魔法造成的伤害也触发）。
+				U->bSurviveLethalUsed = true;
+				ActualHP = FMath::Max(0.f, HPBefore - 1.f);
+				U->HP = 1.f;
+			}
+			else if (Damage > 0.f)
 			{
 				ActualHP = FMath::Min(Damage, U->HP);
 				U->HP -= ActualHP;
@@ -5292,12 +5367,33 @@ namespace
 			{
 				const int32 TargetOwner = Target.OwnerSeat;
 				FHexMatchPlayer& Owner = M.Players[TargetOwner - 1];
+				const FHexCoord DeadCoord = Target.Coord;
+				const int32 DeadOwnerSeat = TargetOwner;
 				Owner.Units.RemoveAll([TargetUid](const FHexMatchUnit& X) { return X.Uid == TargetUid; });
 				Source.Mana += 1;
 				GainExp(M, Ctx.OwnerSeat, 1);
 				++Ctx.Kills;
 				bDefeatedTarget = true;
 				M.Log(FString::Printf(TEXT("座位%d 的效果击败座位%d 的常规弈子：+1魔力 +1经验"), Ctx.OwnerSeat, TargetOwner));
+				if (Def && Def->Trait.Type == EHexEffectType::DeathGrantMagic && !Owner.bEliminated)
+				{
+					Owner.Mana += Def->Trait.IntA;
+				}
+				if (Def && Def->Trait.Type == EHexEffectType::DeathExplodeNearest
+					&& Def->Trait.IntA > 0 && Def->Trait.IntB > 0 && !Owner.bEliminated)
+				{
+					TArray<FEffectTargetRef> BlastTargets;
+					CollectEnemyTargetsForEffect(M, DeadOwnerSeat, DeadCoord, Def->Trait.IntB, false, false, BlastTargets);
+					SortEffectTargets(BlastTargets, DeadCoord, false);
+					if (BlastTargets.Num() > 0)
+					{
+						FMatchEffectContext BlastCtx;
+						BlastCtx.OwnerSeat = DeadOwnerSeat;
+						BlastCtx.TargetUids.Add(BlastTargets[0].Uid);
+						BlastCtx.TargetCoord = BlastTargets[0].Coord;
+						DamageEntityForEffect(M, BlastCtx, BlastTargets[0].Uid, static_cast<float>(Def->Trait.IntA));
+					}
+				}
 			}
 		}
 		else if (Target.Kind == EHexMatchEntityKind::Servant)

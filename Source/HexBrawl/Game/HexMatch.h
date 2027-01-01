@@ -137,6 +137,8 @@ struct FHexMatchUnit
 	float DamageVsServantBonus = 0.f;
 	/** 每次击败敌人给御主的魔力（武装“魔力导管”等）。 */
 	float OnKillGainMagic = 0.f;
+	/** SurviveLethalOncePerGame 每局仅一次；由 P3 结果写回。 */
+	bool bSurviveLethalUsed = false;
 };
 
 /** 备战栏一格：常规弈子 / 强化 / 武装 / 特殊魔法。上限 8（Rules.BenchSize）。 */
@@ -458,6 +460,8 @@ struct FHexMatch
 	int32 Round = 0;
 	EHexMatchPhase Phase = EHexMatchPhase::Lobby;
 	float RemainingSeconds = 0.f;
+	/** 外部暂停（UI/GameMode 可置 true）：Tick/AutoPlayStep/BotTakeAction 都停手等待，不推进阶段。 */
+	bool bPaused = false;
 	int32 Seed = 0;
 	FHexRules Rules;
 	EHexVictoryType VictoryType = EHexVictoryType::None;

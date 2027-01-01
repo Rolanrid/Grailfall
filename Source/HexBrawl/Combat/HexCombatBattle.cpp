@@ -63,6 +63,8 @@ namespace
 		void DealDamage(int32 SourceIndex, int32 TargetIndex, float Amount, float EventTime);
 		void HealUnit(int32 SourceIndex, int32 TargetIndex, float Amount, float EventTime);
 		void DownUnit(int32 SourceIndex, int32 TargetIndex, float EventTime);
+		void ApplyOnHitStack(int32 SourceIndex, int32 TargetIndex);
+		int32 FindNearestEnemyInRange(int32 UnitIndex, float RangeCells) const;
 
 		void AddEvent(
 			EHexCombatEventType Type,
@@ -90,6 +92,9 @@ namespace
 		TArray<uint8> FirstAttackUsed;
 		TArray<uint8> FirstHitUsed;
 		TArray<uint8> Frozen;
+		TArray<uint8> LethalImmuneUsed;
+		TArray<int32> OnHitStacks;
+		TArray<float> OnHitStackValue;
 	};
 
 	void FHexBattleSimulation::Initialize()
@@ -102,6 +107,9 @@ namespace
 		FirstAttackUsed.Init(0, Num);
 		FirstHitUsed.Init(0, Num);
 		Frozen.Init(0, Num);
+		LethalImmuneUsed.Init(0, Num);
+		OnHitStacks.Init(0, Num);
+		OnHitStackValue.Init(0.f, Num);
 
 		PreferredByPlayer.Reset();
 		PriorityByPlayer.Reset();
@@ -573,12 +581,34 @@ namespace
 		}
 
 		float Actual = Amount;
-		if (SourceIndex >= 0 && SourceIndex < Units.Num() && Target.Kind == EHexCombatUnitKind::Servant)
+		float Multiplier = 1.f;
+		if (SourceIndex >= 0 && SourceIndex < Units.Num())
 		{
-			const float VsServant = Units[SourceIndex].DamageVsServantBonus;
-			if (VsServant > 0.f)
+			const FHexCombatUnit& Source = Units[SourceIndex];
+			if (Target.Kind == EHexCombatUnitKind::Servant && Source.DamageVsServantBonus > 0.f)
 			{
-				Actual = static_cast<float>(FMath::RoundToInt(Actual * (1.f + VsServant)));
+				Multiplier += Source.DamageVsServantBonus;
+			}
+			if (Source.FarDamageBonus > 0.f && Source.FarDamageRangeCells > 0)
+			{
+				const double Cell = FMath::Max(1.e-6, static_cast<double>(Settings.CellSize));
+				const double DistanceCells = FVector2D::Distance(Source.Position, Target.Position) / Cell;
+				if (DistanceCells + CombatEpsilon >= static_cast<double>(Source.FarDamageRangeCells))
+				{
+					Multiplier += Source.FarDamageBonus;
+				}
+			}
+		}
+		if (OnHitStacks[TargetIndex] > 0)
+		{
+			Multiplier += static_cast<float>(OnHitStacks[TargetIndex]) * OnHitStackValue[TargetIndex];
+		}
+		if (Multiplier != 1.f)
+		{
+			Actual = static_cast<float>(FMath::RoundToInt(Actual * Multiplier));
+			if (Actual < 1.f)
+			{
+				Actual = 1.f;
 			}
 		}
 		float Reduction = Target.DamageReduction;
@@ -603,6 +633,36 @@ namespace
 			const float Absorbed = FMath::Min(Target.Shield, Actual);
 			Target.Shield -= Absorbed;
 			Actual -= Absorbed;
+		}
+		if (Actual <= 0.f)
+		{
+			return;
+		}
+
+		const float HPBefore = Target.HP;
+		if (Actual >= HPBefore)
+		{
+			// 每个三阶段第一次致命伤害：免疫、回复 ValueA 最大生命。
+			if (Target.bLethalImmuneOncePerP3 && !LethalImmuneUsed[TargetIndex])
+			{
+				LethalImmuneUsed[TargetIndex] = 1;
+				const float HealAmount = Target.MaxHP * FMath::Clamp(Target.LethalImmuneHealPercent, 0.f, 1.f);
+				const float Healed = FMath::Min(HealAmount, FMath::Max(0.f, Target.MaxHP - Target.HP));
+				Target.HP += Healed;
+				UnitResults[TargetIndex].HealingDone += Healed;
+				if (Healed > 0.f)
+				{
+					AddEvent(EHexCombatEventType::Heal, EventTime, TargetIndex, TargetIndex, Healed);
+				}
+				return;
+			}
+			// 每局第一次致命伤害：以 1 HP 存活（持久化标记写回 Match）。
+			if (Target.bSurviveLethalOncePerGame && !Target.bSurviveLethalUsed)
+			{
+				Target.bSurviveLethalUsed = true;
+				UnitResults[TargetIndex].bUsedSurviveLethal = true;
+				Actual = FMath::Max(0.f, HPBefore - 1.f);
+			}
 		}
 		if (Actual <= 0.f)
 		{
@@ -647,6 +707,61 @@ namespace
 		Target.HP += Actual;
 		UnitResults[SourceIndex].HealingDone += Actual;
 		AddEvent(EHexCombatEventType::Heal, EventTime, SourceIndex, TargetIndex, Actual);
+	}
+
+	void FHexBattleSimulation::ApplyOnHitStack(int32 SourceIndex, int32 TargetIndex)
+	{
+		if (SourceIndex < 0 || SourceIndex >= Units.Num() || TargetIndex < 0 || TargetIndex >= Units.Num())
+		{
+			return;
+		}
+		const FHexCombatUnit& Source = Units[SourceIndex];
+		if (Source.OnHitDamageTakenBonus <= 0.f || Source.OnHitMaxStacks <= 0)
+		{
+			return;
+		}
+		if (States[TargetIndex] != EHexCombatEndState::Alive || Units[TargetIndex].HP <= 0.f || Frozen[TargetIndex])
+		{
+			return;
+		}
+		if (OnHitStacks[TargetIndex] >= Source.OnHitMaxStacks)
+		{
+			return;
+		}
+		++OnHitStacks[TargetIndex];
+		OnHitStackValue[TargetIndex] = Source.OnHitDamageTakenBonus;
+	}
+
+	int32 FHexBattleSimulation::FindNearestEnemyInRange(int32 UnitIndex, float RangeCells) const
+	{
+		if (UnitIndex < 0 || UnitIndex >= Units.Num() || RangeCells <= 0.f)
+		{
+			return INDEX_NONE;
+		}
+		const FHexCombatUnit& Self = Units[UnitIndex];
+		const double MaxDistance = static_cast<double>(RangeCells) * static_cast<double>(Settings.CellSize);
+		int32 BestIndex = INDEX_NONE;
+		double BestDistance = 0.0;
+		for (int32 i = 0; i < Units.Num(); ++i)
+		{
+			if (i == UnitIndex || Frozen[i] || States[i] != EHexCombatEndState::Alive || Units[i].HP <= 0.f
+				|| Units[i].FactionId == Self.FactionId)
+			{
+				continue;
+			}
+			const double Distance = FVector2D::Distance(Self.Position, Units[i].Position);
+			if (Distance > MaxDistance + CombatEpsilon)
+			{
+				continue;
+			}
+			if (BestIndex == INDEX_NONE || Distance < BestDistance - CombatEpsilon
+				|| (FMath::Abs(Distance - BestDistance) <= CombatEpsilon && Units[i].UnitId < Units[BestIndex].UnitId))
+			{
+				BestIndex = i;
+				BestDistance = Distance;
+			}
+		}
+		return BestIndex;
 	}
 
 	void FHexBattleSimulation::DownUnit(int32 SourceIndex, int32 TargetIndex, float EventTime)
@@ -701,6 +816,25 @@ namespace
 					Units[i].HP = 0.f;
 					States[i] = EHexCombatEndState::Dead;
 				}
+			}
+		}
+
+		// 击杀回血：只有击杀者本场仍存活、且不是自爆（死亡单位作源）时生效。
+		if (SourceIndex >= 0 && SourceIndex < Units.Num() && SourceIndex != TargetIndex
+			&& States[SourceIndex] == EHexCombatEndState::Alive && Units[SourceIndex].HP > 0.f
+			&& Units[SourceIndex].HealOnKillPercent > 0.f)
+		{
+			HealUnit(SourceIndex, SourceIndex, Units[SourceIndex].MaxHP * Units[SourceIndex].HealOnKillPercent, EventTime);
+		}
+
+		// 阵亡爆炸：对死亡格 DeathExplodeRangeCells 内最近的敌人造成伤害（只对常规弈子）。
+		if (Target.Kind == EHexCombatUnitKind::Regular && Target.DeathExplodeDamage > 0.f && Target.DeathExplodeRangeCells > 0)
+		{
+			const int32 NearestIndex = FindNearestEnemyInRange(TargetIndex, static_cast<float>(Target.DeathExplodeRangeCells));
+			if (NearestIndex != INDEX_NONE)
+			{
+				// 以阵亡单位作为源：其主人仍可获得最后一击奖励/任务进度，源已死不会触发击杀回血。
+				DealDamage(TargetIndex, NearestIndex, Target.DeathExplodeDamage, EventTime);
 			}
 		}
 	}
@@ -758,6 +892,7 @@ namespace
 			}
 			FirstAttackUsed[ActorIndex] = 1;
 			DealDamage(ActorIndex, TargetIndex, AttackDamage, EventTime);
+			ApplyOnHitStack(ActorIndex, TargetIndex);
 		}
 	}
 

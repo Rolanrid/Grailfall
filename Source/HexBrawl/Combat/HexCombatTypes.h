@@ -101,6 +101,25 @@ struct FHexCombatUnit
 	uint32 TargetableByMask = 0;
 	/** 令咒·强制的优先目标 Uid；仍须可见/可战，无效则回到普通索敌。 */
 	int32 ForcedTargetUnitId = INDEX_NONE;
+
+	// ---- 常规弈子特性（v3；HexMatch 从内容表 Trait 填入）----
+	/** 对距离 ≥ FarDamageRangeCells 格的敌人伤害 +FarDamageBonus（比例）。 */
+	float FarDamageBonus = 0.f;
+	int32 FarDamageRangeCells = 0;
+	/** 每次普攻命中后使目标本回合受伤 +OnHitDamageTakenBonus，最多 OnHitMaxStacks 层。 */
+	float OnHitDamageTakenBonus = 0.f;
+	int32 OnHitMaxStacks = 0;
+	/** 每次击杀回复最大生命比例（0..1）。 */
+	float HealOnKillPercent = 0.f;
+	/** 阵亡时对死亡格 DeathExplodeRangeCells 内最近敌人造成 DeathExplodeDamage。 */
+	float DeathExplodeDamage = 0.f;
+	int32 DeathExplodeRangeCells = 0;
+	/** 每局第一次受致命伤害时以 1 HP 存活；bSurviveLethalUsed 由 HexMatch 持久化。 */
+	bool bSurviveLethalOncePerGame = false;
+	bool bSurviveLethalUsed = false;
+	/** 每个三阶段第一次受致命伤害时免疫并回复 LethalImmuneHealPercent 最大生命。 */
+	bool bLethalImmuneOncePerP3 = false;
+	float LethalImmuneHealPercent = 0.f;
 };
 
 /** 御主在二阶段下的一条技能命令；战斗开始时按顺序结算一次。 */
@@ -219,6 +238,8 @@ struct FHexCombatUnitResult
 	bool bWasInSpiritFormOnEntry = false;
 	/** 是否是在这场战斗里被打到灵体化的（而不是入场时就在灵体化）。 */
 	bool bEnteredSpiritFormThisBattle = false;
+	/** 本场是否触发了 SurviveLethalOncePerGame（写回 Match 的持久化标记）。 */
+	bool bUsedSurviveLethal = false;
 
 	float DamageDealt = 0.f;
 	float DamageTaken = 0.f;
