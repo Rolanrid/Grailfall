@@ -29,6 +29,10 @@ public:
 	UFUNCTION(Exec)
 	void HexSelfTest();
 
+	/** 控制台自动对局：跑 Count 局全 bot 对局（种子 Seed+i），每局一行 JSONL 写到 TestData/results_*.jsonl */
+	UFUNCTION(Exec)
+	void HexAutoGames(int32 Count, int32 Seed);
+
 private:
 	AHexGameMode* GetHexGameMode() const;
 	bool CursorToGround(FVector& OutPoint) const;

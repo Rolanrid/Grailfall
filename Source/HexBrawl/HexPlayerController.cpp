@@ -252,3 +252,55 @@ void AHexPlayerController::HexSelfTest()
 	FFileHelper::SaveStringToFile(Report, *OutPath);
 	UE_LOG(LogTemp, Display, TEXT("%s"), *Report);
 }
+
+void AHexPlayerController::HexAutoGames(int32 Count, int32 Seed)
+{
+	const FString Stamp = FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S"));
+	const FString OutPath = FPaths::ProjectDir() / FString::Printf(TEXT("TestData/results_%s.jsonl"), *Stamp);
+	FString All;
+	int32 ValidGames = 0;
+	for (int32 i = 0; i < Count; ++i)
+	{
+		FHexMatch M;
+		FHexMatchStartParams P;
+		P.Seed = Seed + i;
+		P.PlayerCount = 6;
+		if (!M.StartMatch(P))
+		{
+			continue;
+		}
+		int32 Steps = 0;
+		bool bStuck = false;
+		while (!M.IsGameOver() && Steps < 20000)
+		{
+			if (!M.AutoPlayStep(1000.f)) { bStuck = true; break; }
+			++Steps;
+		}
+		const bool bOk = M.IsGameOver();
+		if (bOk && M.Result.bValidForBalance) { ++ValidGames; }
+
+		FString Line = FString::Printf(TEXT("{\"gameId\":%d,\"date\":\"%s\",\"seed\":%d,\"mode\":\"auto\",\"commit\":\"%s\",\"rounds\":%d,\"victory\":{\"type\":\"%s\",\"winnerSeat\":%d},\"validForBalance\":%s,\"stuck\":%s,\"players\":["),
+			Seed + i,
+			*FDateTime::Now().ToIso8601(),
+			Seed + i,
+			TEXT("selftest"),
+			M.Result.Rounds,
+			HexVictoryTypeName(M.Result.VictoryType),
+			M.Result.WinnerSeat,
+			M.Result.bValidForBalance ? TEXT("true") : TEXT("false"),
+			bStuck ? TEXT("true") : TEXT("false"));
+
+		for (int32 pi = 0; pi < M.Result.Players.Num(); ++pi)
+		{
+			const FHexMatchPlayerResult& PR = M.Result.Players[pi];
+			if (pi > 0) { Line += TEXT(","); }
+			Line += FString::Printf(TEXT("{\"seat\":%d,\"agent\":\"%s\",\"servant\":\"%s\",\"rank\":%d,\"wonCup\":%s,\"finalMana\":%d,\"finalLevel\":%d,\"finalHp\":%d,\"finalCharm\":%d,\"commandSpellsUsed\":%d,\"eliminatedRound\":%d}"),
+				PR.Seat, *PR.Agent, *PR.ServantId, PR.Rank, PR.bWonCup ? TEXT("true") : TEXT("false"),
+				PR.FinalMana, PR.FinalLevel, PR.FinalHp, PR.FinalCharm, PR.CommandSpellsUsed, PR.EliminatedRound);
+		}
+		Line += TEXT("]}\n");
+		All += Line;
+	}
+	FFileHelper::SaveStringToFile(All, *OutPath);
+	UE_LOG(LogTemp, Display, TEXT("HexAutoGames: %d games, %d valid -> %s"), Count, ValidGames, *OutPath);
+}
