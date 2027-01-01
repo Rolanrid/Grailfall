@@ -1,0 +1,182 @@
+﻿{
+    "type":  "object",
+    "properties":  {
+                       "operation":  {
+                                         "type":  "string",
+                                         "description":  "search finds capabilities by plain words. describe returns one capability\u0027s exact contract, or browses one level when given no selector. execute runs one validated action. configure enables or disables internal tool groups.",
+                                         "enum":  [
+                                                      "search",
+                                                      "describe",
+                                                      "execute",
+                                                      "configure"
+                                                  ]
+                                     },
+                       "query":  {
+                                     "type":  "string",
+                                     "description":  "2-4 plain words naming the verb and the object, e.g. \u0027spawn actor\u0027, \u0027add variable blueprint\u0027, \u0027save level\u0027. Matched against action names, topics, family, domain and summary; full sentences and filler words rank worse."
+                                 },
+                       "capability":  {
+                                          "type":  "string",
+                                          "description":  "Exact canonical capability id (or declared alias) copied from a search row or describe response, e.g. blueprint.create. Preferred selector for describe and execute; never guessed."
+                                      },
+                       "domain":  {
+                                      "type":  "string",
+                                      "description":  "Capability domain to browse or filter by. Call describe with no selector to list domains."
+                                  },
+                       "family":  {
+                                      "type":  "string",
+                                      "description":  "Capability family inside a domain. Call describe with a domain to list its families."
+                                  },
+                       "effect":  {
+                                      "type":  "string",
+                                      "description":  "Filter search results by declared behavior effect.",
+                                      "enum":  [
+                                                   "read",
+                                                   "write",
+                                                   "destructive"
+                                               ]
+                                  },
+                       "tool":  {
+                                    "type":  "string",
+                                    "description":  "Exact parent tool name copied from a search row (parentTool) or a describe response. Always paired with action; never guessed."
+                                },
+                       "action":  {
+                                      "type":  "string",
+                                      "description":  "Exact action name copied from a search row or describe response. For configure, this is a manage_tools action."
+                                  },
+                       "param":  {
+                                     "type":  "string",
+                                     "description":  "Exact parameter name to inspect on one capability. Use with describe plus tool and action; returns that single parameter\u0027s schema plus the consent grant, when the capability needs one."
+                                 },
+                       "params":  {
+                                      "type":  "object",
+                                      "description":  "Parameters for execute or configure: an object whose keys are exactly the parameter names describe listed for this action, with the same casing. Never include action or subAction here.",
+                                      "additionalProperties":  true
+                                  },
+                       "consent":  {
+                                       "type":  "object",
+                                       "description":  "Per-call consent grant for a capability whose policy.consent is not \u0027none\u0027. Bound to one capability and one call; never persisted, inherited or reused. Read the exact grant from describe.consentGrant â including its nonce â and echo it back verbatim. Replaying a grant is refused with CONSENT_REUSED, and one whose nonce this server did not mint for that capability with CONSENT_NOT_ISSUED. Use with execute only.",
+                                       "properties":  {
+                                                          "capability":  {
+                                                                             "type":  "string",
+                                                                             "description":  "Exact canonical capability ID this grant authorizes, as returned by describe."
+                                                                         },
+                                                          "acknowledge":  {
+                                                                              "type":  "string",
+                                                                              "description":  "Acknowledgement strength. \u0027explicit\u0027 satisfies an explicit policy; \u0027elevated\u0027 is required by a destructive policy and also satisfies explicit.",
+                                                                              "enum":  [
+                                                                                           "explicit",
+                                                                                           "elevated"
+                                                                                       ]
+                                                                          },
+                                                          "nonce":  {
+                                                                        "type":  "string",
+                                                                        "description":  "Single-use token describe minted for this capability. Required: echo it back exactly as received. One already used is CONSENT_REUSED; a missing, made-up or too old one is CONSENT_NOT_ISSUED (run describe again)."
+                                                                    }
+                                                      },
+                                       "required":  [
+                                                        "capability",
+                                                        "acknowledge",
+                                                        "nonce"
+                                                    ],
+                                       "additionalProperties":  false
+                                   },
+                       "options":  {
+                                       "type":  "object",
+                                       "description":  "Execution controls for execute only; never put these inside params. Honored keys: idempotencyKey, expectedCatalogRevision, expectedRevisions, timeoutMs, pageCursor, expect, require.",
+                                       "properties":  {
+                                                          "idempotencyKey":  {
+                                                                                 "type":  "string",
+                                                                                 "description":  "Client-chosen key. A repeated execute with the same key and params returns the recorded receipt instead of running the action again."
+                                                                             },
+                                                          "expectedCatalogRevision":  {
+                                                                                          "type":  "string",
+                                                                                          "description":  "Refuse to run unless the catalog revision still equals this value; read it from any search or describe response."
+                                                                                      },
+                                                          "expectedRevisions":  {
+                                                                                    "type":  "object",
+                                                                                    "description":  "Live editor-state revisions to pin, as the ue://state/revisions resource reports them; the call is refused with STALE_STATE when one has moved.",
+                                                                                    "properties":  {
+                                                                                                       "selection":  {
+                                                                                                                         "type":  "integer",
+                                                                                                                         "minimum":  1
+                                                                                                                     },
+                                                                                                       "level":  {
+                                                                                                                     "type":  "integer",
+                                                                                                                     "minimum":  1
+                                                                                                                 },
+                                                                                                       "assetRegistry":  {
+                                                                                                                             "type":  "integer",
+                                                                                                                             "minimum":  1
+                                                                                                                         },
+                                                                                                       "package":  {
+                                                                                                                       "type":  "integer",
+                                                                                                                       "minimum":  1
+                                                                                                                   }
+                                                                                                   },
+                                                                                    "additionalProperties":  false
+                                                                                },
+                                                          "timeoutMs":  {
+                                                                            "type":  "integer",
+                                                                            "description":  "Deadline for this call in milliseconds.",
+                                                                            "minimum":  1,
+                                                                            "maximum":  600000
+                                                                        },
+                                                          "pageCursor":  {
+                                                                             "type":  "string",
+                                                                             "description":  "Read the next page of a result too large for one reply: the cursor its page block named, sent with the same capability and params (page.nextCall is that call). Nothing runs again.",
+                                                                             "minLength":  1,
+                                                                             "maxLength":  64
+                                                                         },
+                                                          "expect":  {
+                                                                         "type":  "array",
+                                                                         "description":  "What should hold once the call succeeds, judged in the editor: relations (Lamp on Table, A inside B, A nextTo B, A against B (its back to B), A facing B, A near B within 50), comparisons (Cube.location.z in 0..10, Lamp.LightComponent.Intensity \u003e 1000), predicates (A exists, A hidden, A visible, /Game/BP_Door compiles) and noWarnings, combined with not, and, or and parentheses; names with spaces in double quotes. The reply\u0027s expectations[] gives each verdict (ok, failed or unknown) with what was found and, for a failure, the call that fixes it. A failed expectation never undoes the call.",
+                                                                         "items":  {
+                                                                                       "type":  "string",
+                                                                                       "minLength":  1,
+                                                                                       "maxLength":  300
+                                                                                   },
+                                                                         "minItems":  1,
+                                                                         "maxItems":  16
+                                                                     },
+                                                          "require":  {
+                                                                          "type":  "array",
+                                                                          "description":  "What must hold before the call runs, in the same language as expect (without noWarnings). When one fails or cannot be judged yet, nothing runs: PRECONDITION_FAILED names each unmet requirement.",
+                                                                          "items":  {
+                                                                                        "type":  "string",
+                                                                                        "minLength":  1,
+                                                                                        "maxLength":  300
+                                                                                    },
+                                                                          "minItems":  1,
+                                                                          "maxItems":  16
+                                                                      }
+                                                      },
+                                       "additionalProperties":  false
+                                   },
+                       "limit":  {
+                                     "type":  "integer",
+                                     "description":  "Maximum rows per page. search: 12 by default. describe: a listing of domains, families or a family\u0027s capabilities shows 50 rows unless limit is set, and a tool\u0027s action list is whole.",
+                                     "minimum":  1,
+                                     "maximum":  25
+                                 },
+                       "offset":  {
+                                      "type":  "integer",
+                                      "description":  "Zero-based offset into search results or into a describe listing (domains, families, a family\u0027s capabilities or a tool\u0027s actions). Defaults to 0.",
+                                      "minimum":  0
+                                  },
+                       "cursor":  {
+                                      "type":  "string",
+                                      "description":  "Opaque search cursor from a previous response nextCursor. Supersedes offset."
+                                  },
+                       "maxBytes":  {
+                                        "type":  "integer",
+                                        "description":  "Serialized byte ceiling for a search response. Results are dropped from the end until the response fits.",
+                                        "minimum":  512,
+                                        "maximum":  262144
+                                    }
+                   },
+    "required":  [
+                     "operation"
+                 ],
+    "additionalProperties":  false
+}

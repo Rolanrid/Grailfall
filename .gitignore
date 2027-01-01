@@ -1,0 +1,20 @@
+﻿# Unreal Engine
+Binaries/
+DerivedDataCache/
+Intermediate/
+Saved/
+.vs/
+*.sln
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
+build.log
+
+# Local test data (never uploaded)
+TestData/
+
+# OS
+.DS_Store
+Thumbs.db

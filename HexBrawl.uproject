@@ -1,0 +1,26 @@
+{
+	"FileVersion": 3,
+	"EngineAssociation": "5.7",
+	"Category": "",
+	"Description": "六角混战 —— 6 人混战自走棋原型（第一步：六边形平面地图 + 角色移动）",
+	"AdditionalPluginDirectories": [
+		"E:/UE5_project/ShenBi/Plugins"
+	],
+	"Modules": [
+		{
+			"Name": "HexBrawl",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "EngineWire",
+			"Enabled": true
+		},
+		{
+			"Name": "ProceduralMeshComponent",
+			"Enabled": true
+		}
+	]
+}
