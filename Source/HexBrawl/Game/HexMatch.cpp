@@ -6674,7 +6674,7 @@ namespace
 			{
 				Threats.Add(Other.Servant.Coord);
 			}
-			if (Other.MasterHP > 0.f && PlayerKnowsSeat(*Self, Other.Seat) && Vision.Contains(Other.MasterCoord))
+			if (PlayerKnowsSeat(*Self, Other.Seat) && Vision.Contains(Other.MasterCoord))
 			{
 				Threats.Add(Other.MasterCoord);
 			}
@@ -7070,7 +7070,7 @@ namespace
 		return true;
 	}
 
-	bool BotTryUseSkill(FHexMatch& M, int32 Seat, int32 SkillIndex)
+	bool BotTryUseSkill(FHexMatch& M, int32 Seat, int32 SkillIndex, const FHexCoord& Goal)
 	{
 		FHexMatchPlayer* P = M.GetPlayer(Seat);
 		if (!P || P->bEliminated || !P->bHasServant || P->Servant.State.bInSpiritForm
@@ -7101,7 +7101,6 @@ namespace
 			return false;
 		}
 
-		const FHexCoord Goal = GetBotGoal(M, Seat);
 		const int32 BaseRange = Skill.RangeCells + P->Servant.SkillRangeAdd[SkillIndex];
 		const int32 MaxTargets = MaxTargetsFromEffects(Skill.Effects);
 		const bool bAllowSpirit = SkillHasEffect(Skill, EHexEffectType::KillSpiritServant);
@@ -7156,7 +7155,7 @@ namespace
 		return M.UseServantSkillMulti(Seat, SkillIndex, PlanUids, PlanCoordOut);
 	}
 
-	bool BotTryCastSpell(FHexMatch& M, int32 Seat)
+	bool BotTryCastSpell(FHexMatch& M, int32 Seat, const FHexCoord& Goal)
 	{
 		FHexMatchPlayer* P = M.GetPlayer(Seat);
 		if (!P || P->bEliminated)
@@ -7164,7 +7163,6 @@ namespace
 			return false;
 		}
 		const EHexPhase Current = M.Phase == EHexMatchPhase::P1 ? EHexPhase::P1 : EHexPhase::P2;
-		const FHexCoord Goal = GetBotGoal(M, Seat);
 		for (int32 BenchIndex = 0; BenchIndex < P->Bench.Num(); ++BenchIndex)
 		{
 			const FHexMatchBenchItem& BenchItem = P->Bench[BenchIndex];
@@ -7240,7 +7238,7 @@ namespace
 		return false;
 	}
 
-	bool BotPlayerHasVisibleUnit(const FHexMatch& M, const FHexMatchPlayer& Viewer, const FHexMatchPlayer& Target,
+	bool BotPlayerHasVisibleUnit(const FHexMatchPlayer& Viewer, const FHexMatchPlayer& Target,
 		const TSet<FHexCoord>& Vision)
 	{
 		for (const FHexMatchUnit& U : Target.Units)
@@ -7255,7 +7253,7 @@ namespace
 		{
 			return true;
 		}
-		return Target.MasterHP > 0.f && PlayerKnowsSeat(Viewer, Target.Seat) && Vision.Contains(Target.MasterCoord);
+		return PlayerKnowsSeat(Viewer, Target.Seat) && Vision.Contains(Target.MasterCoord);
 	}
 
 	bool BotTrySetPriority(FHexMatch& M, int32 Seat)
@@ -7300,7 +7298,7 @@ namespace
 			}
 			// R1–R2 不设 PreferredEnemy；且只对当前确实有可见单位（不是只知道暗棋坐标）的玩家设置。
 			if (M.Round >= 3 && PlayerKnowsSeat(*P, Enemy.Seat)
-				&& BotPlayerHasVisibleUnit(M, *P, Enemy, Vision))
+				&& BotPlayerHasVisibleUnit(*P, Enemy, Vision))
 			{
 				if (BestPreferredSeat == INDEX_NONE || Enemy.Charm > BestCharm)
 				{
@@ -7364,6 +7362,8 @@ bool FHexMatch::BotTakeAction(int32 Seat)
 		return true;
 	}
 
+	const FHexCoord Goal = GetBotGoal(*this, Seat);
+
 	if (Phase == EHexMatchPhase::P1)
 	{
 		if (Rules.bEnableCommandSpell && P->CommandSpells > 0 && P->bHasServant && P->Servant.State.bInSpiritForm)
@@ -7388,7 +7388,7 @@ bool FHexMatch::BotTakeAction(int32 Seat)
 			if (!Want.IsNone() && FindServantDef(Want))
 			{
 				FHexCoord Cell;
-				if (FindBotPlacementCell(*this, Seat, Rules.SummonRange, GetBotGoal(*this, Seat), Cell)
+				if (FindBotPlacementCell(*this, Seat, Rules.SummonRange, Goal, Cell)
 					&& SummonServant(Seat, Want, Cell, 0))
 				{
 					return true;
@@ -7440,7 +7440,6 @@ bool FHexMatch::BotTakeAction(int32 Seat)
 			{
 				Range += 1;
 			}
-			const FHexCoord Goal = GetBotGoal(*this, Seat);
 			for (const FHexMatchBenchItem& Item : P->Bench)
 			{
 				if (Item.Kind != EHexMatchBenchKind::Unit)
@@ -7460,18 +7459,17 @@ bool FHexMatch::BotTakeAction(int32 Seat)
 		{
 			for (int32 SkillIndex = 0; SkillIndex <= 2; ++SkillIndex)
 			{
-				if (BotTryUseSkill(*this, Seat, SkillIndex))
+				if (BotTryUseSkill(*this, Seat, SkillIndex, Goal))
 				{
 					return true;
 				}
 			}
 		}
-		if (BotTryCastSpell(*this, Seat))
+		if (BotTryCastSpell(*this, Seat, Goal))
 		{
 			return true;
 		}
 
-		const FHexCoord Goal = GetBotGoal(*this, Seat);
 		for (const FHexMatchUnit& U : P->Units)
 		{
 			if (U.bDeployed && U.P1MoveRemaining > 0)
@@ -7553,13 +7551,13 @@ bool FHexMatch::BotTakeAction(int32 Seat)
 		{
 			for (int32 SkillIndex = 0; SkillIndex <= 2; ++SkillIndex)
 			{
-				if (BotTryUseSkill(*this, Seat, SkillIndex))
+				if (BotTryUseSkill(*this, Seat, SkillIndex, Goal))
 				{
 					return true;
 				}
 			}
 		}
-		if (BotTryCastSpell(*this, Seat))
+		if (BotTryCastSpell(*this, Seat, Goal))
 		{
 			return true;
 		}

@@ -428,6 +428,7 @@ static FString HexRulesTogglesJson(const FHexRules& R)
 	HB_TOGGLE(bDestructionOuterToGrail);
 	HB_TOGGLE(bDestructionRequireGrailConnectivity);
 	HB_TOGGLE(bDestructionKeepConnectedSkeleton);
+	HB_TOGGLE(bSpawnCandidateAtSkeletonTip);
 #undef HB_TOGGLE
 	return TEXT("{") + FString::Join(Parts, TEXT(",")) + TEXT("}");
 }
@@ -519,7 +520,8 @@ void AHexPlayerController::HexAutoGamesInternal(int32 Count, int32 Seed, const F
 
 		const FString TogglesJson = HexRulesTogglesJson(M.Rules);
 		const FString DesignOut = Design.Replace(TEXT("\""), TEXT("'"));
-		FString Line = FString::Printf(TEXT("{\"gameId\":\"%s-g%d\",\"runId\":\"%s\",\"date\":\"%s\",\"seed\":%d,\"mode\":\"auto\",\"commit\":\"%s\",\"worktreeDirty\":%s,\"build\":\"Development\",\"rulesVersion\":\"v0.1\",\"design\":\"%s\",\"toggles\":%s,\"ruleOverrides\":{},\"rounds\":%d,\"victory\":{\"type\":\"%s\",\"winnerSeat\":%d,\"round\":%d},\"validForBalance\":%s,\"stuck\":%s,\"players\":["),
+		const FString OverridesJson = FString::Printf(TEXT("{\"SpawnCandidateMinSeparation\":%d}"), M.Rules.SpawnCandidateMinSeparation);
+		FString Line = FString::Printf(TEXT("{\"gameId\":\"%s-g%d\",\"runId\":\"%s\",\"date\":\"%s\",\"seed\":%d,\"mode\":\"auto\",\"commit\":\"%s\",\"worktreeDirty\":%s,\"build\":\"Development\",\"rulesVersion\":\"v0.1\",\"design\":\"%s\",\"toggles\":%s,\"ruleOverrides\":%s,\"rounds\":%d,\"victory\":{\"type\":\"%s\",\"winnerSeat\":%d,\"round\":%d},\"validForBalance\":%s,\"stuck\":%s,\"players\":["),
 			*RunId, Seed + i,
 			*RunId,
 			*FDateTime::Now().ToIso8601(),
@@ -528,6 +530,7 @@ void AHexPlayerController::HexAutoGamesInternal(int32 Count, int32 Seed, const F
 			bDirty ? TEXT("true") : TEXT("false"),
 			*DesignOut,
 			*TogglesJson,
+			*OverridesJson,
 			M.Result.Rounds,
 			HexVictoryTypeName(M.Result.VictoryType),
 			M.Result.WinnerSeat,
