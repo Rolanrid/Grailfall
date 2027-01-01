@@ -3,79 +3,127 @@
 #include "CoreMinimal.h"
 
 /**
- * HexBrawl 全局规则与开关（第一版草案，数值待与 Doc/规则细则.md 对齐后微调）。
+ * HexBrawl 全局规则与开关。
+ * 开关清单与字段名对齐 Doc/规则细则.md §9.1 / §9.2（v0.1）。
  * 所有机制都可开关，供调试与自动对局。
  */
 struct FHexRules
 {
-	// ---------------- 机制开关 ----------------
-	bool bEnableFogOfWar = true;          // 视野
-	bool bEnableTerrainHeight = true;     // 高低差影响视野/射程
-	bool bEnableRegionBuff = true;        // 区域加成
-	bool bEnableShop = true;              // 商店
-	bool bEnableEvents = true;            // 事件格与事件三选一
-	bool bEnableResourceCells = true;     // 资源格
-	bool bEnableCellDestruction = true;   // 格子毁灭与预告
-	bool bEnableAirdrop = true;           // 空投 + 每回合格型转化
-	bool bEnableGrail = true;             // 圣杯推进/胜利
-	bool bEnableSeizure = true;           // 夺取
-	bool bEnableMasterReveal = true;      // 御主暴露（二阶段技能）
-	bool bEnableServantQuests = true;     // 从者专属任务
-	bool bEnableSpiritForm = true;        // 灵体化
-	bool bEnableCommandSpell = true;      // 令咒
-	bool bEnableAlliance = true;          // 结盟
-	bool bEnableServantSummon = true;     // 从者召唤
-	bool bEnableAutoBattle = true;        // 三阶段自动战斗
-	bool bEnablePvE = true;               // 对野怪/空投精英战斗
-	bool bEnablePvP = true;               // 玩家间战斗
-	bool bEnableBots = true;              // 自动玩家
+	// ---------------- 机制开关（28 个，顺序与字面同 规则细则 §9.1） ----------------
+	bool bEnableAirdrop = true;               // 空投（总开关）
+	bool bEnableAirdropMonsters = true;       // 空投精英怪
+	bool bEnableAirdropCellMarking = true;    // 空投格子转化
+	bool bEnableCellDestruction = true;       // 格子毁灭（含预告）
+	bool bEnableGrail = true;                 // 圣杯（总开关）
+	bool bEnableGrailPush = true;             // 圣杯推进
+	bool bEnableEvents = true;                // 事件格
+	bool bEnableResourceCells = true;         // 资源格
+	bool bEnableTerrainHeight = true;         // 地形高低差
+	bool bEnableFogOfWar = true;              // 战争迷雾
+	bool bEnableMasterReveal = true;          // 御主暗棋/暴露系统
+	bool bEnableMasterDetection = true;       // 御主侦查
+	bool bEnableSeizure = true;               // 夺取
+	bool bRequireActiveRevealForSeizure = true; // 夺取需已主动暴露
+	bool bEnableSpiritForm = true;            // 从者灵体化
+	bool bEnableSpiritHunt = true;            // 猎杀灵体
+	bool bEnableCommandSpell = true;          // 令咒
+	bool bEnableShop = true;                  // 商店
+	bool bEnableServantQuests = true;         // 从者任务
+	bool bEnableServants = true;              // 从者系统（总开关）
+	bool bEnableRegionBuff = true;            // 区域加成
+	bool bEnableRegionShare = true;           // 区域平分魔力
+	bool bEnableInterest = true;              // 利息
+	bool bEnableMasterRegen = true;           // 御主回合末自动回复
+	bool bEnableAlliance = true;              // 结盟
+	bool bAllowFixedTeams = false;            // 允许固定分队
+	bool bEnableBotPlayers = true;            // 自动玩家
+	bool bEnableHardRoundCap = true;          // 硬性回合上限
+
+	// 额外的实现开关（不在细则 9.1 的 28 个里；仅用于测试集成时整段跳过）
+	bool bEnableAutoBattle = true;
+	bool bEnablePvE = true;
+	bool bEnablePvP = true;
 
 	// ---------------- 回合与阶段 ----------------
 	int32 MaxRounds = 30;
+	int32 GrailRevealRound = 7;
+	int32 GrailApproachRound = 13;
+	int32 GrailPressureRound = 17;
+	int32 GrailZoneSize = 30;
+	int32 PressureDamage = 2;
 	float Phase1BaseSeconds = 45.f;
 	float Phase1PerRound = 3.f;
-	float Phase1Cap = 120.f;
+	float Phase1CapSeconds = 120.f;
 	float Phase2BaseSeconds = 30.f;
 	float Phase2PerRound = 2.f;
-	float Phase2Cap = 75.f;
+	float Phase2CapSeconds = 75.f;
 	float Phase3BaseSeconds = 20.f;
 	float Phase3PerRound = 1.f;
-	float Phase3Cap = 40.f;
+	float Phase3CapSeconds = 40.f;
 
-	// ---------------- 玩家 / 御主 ----------------
-	int32 StartLevel = 1;
-	int32 MaxLevel = 9;
-	int32 StartMagic = 10;
-	int32 StartCharm = 50;
-	int32 StartCommandSpells = 3;
-	float MasterMaxHP = 100.f;
-	float MasterMoveRangeCells = 2.f;    // 御主每回合可移动格数（草案）
-	float MasterVisionCells = 3.f;       // 御主视野（格，草案）
-	int32 BenchSlots = 8;
+	// ---------------- 御主 ----------------
+	float MasterBaseHP = 100.f;
+	int32 MasterVision = 3;
+	int32 MasterMovePerRound = 2;
+	int32 MasterRegenPerRound = 2;
+	int32 InitialCharm = 50;
+	int32 InitialMagic = 10;
+	int32 InitialCommandSpells = 3;
+	int32 MasterMaxLevel = 9;
+	int32 BenchSize = 8;
 	int32 ShopSlots = 5;
-	int32 RefreshCost = 2;
-	/** 第 i 级升到 i+1 需要的经验（i=1..8）；等级上限时不用。 */
-	int32 ExpToNextLevel[10] = { 0, 2, 4, 6, 8, 10, 12, 14, 16, 20 };
-	/** 魔法储量 = 场上部署上限，按等级（1..9）。 */
-	int32 DeployCapByLevel[10] = { 0, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
-
-	// ---------------- 魔力经济 ----------------
-	float MagicBaseIncome = 5.f;
-	float MagicInterestRate = 0.10f;     // 御主本回合未移动时，按当前魔力比例回（利息）
-	float MagicInterestCap = 5.f;
-	float RegionMagicPoolPerRound = 6.f; // 每区域每回合向区内御主平分的魔力总量（草案）
-
-	// ---------------- 魅力 / 忠诚 / 夺取 ----------------
-	int32 StartLoyalty = 75;             // 从者初始忠诚（平均 70–80）
-	int32 QuestCompleteLoyalty = 100;
-	float MasterlessLoyaltyFactor = 0.6f;
-	int32 MasterlessRounds = 3;
+	int32 RefreshCostBase = 2;
+	int32 RefreshCostMin = 1;
+	int32 MaxServantsPerMaster = 1;
+	int32 SummonsPerMasterPerGame = 1;
+	int32 SummonCostMagic = 3;
+	int32 SummonRange = 2;
+	int32 DeployRange = 3;
+	int32 ServantP1Move = 3;
+	int32 RegularP1Move = 2;
 	int32 SpiritFormRounds = 2;
-	int32 MaxCharm = 100;
-	int32 MinCharm = 0;
+	int32 SpiritRecoverHPPercent = 50;
+	int32 UnownedRounds = 3;
+	int32 UnownedLoyaltyScalePercent = 60;
+	int32 SeizureCostMagic = 2;
+	int32 SeizureCostCommandSpells = 1;
+	int32 SeizureNewLoyalty = 60;
+	int32 SeizureFailLoyaltyBonus = 5;
+	int32 ActiveExposeCostMagic = 2;
+	int32 SpiritHuntCostMagic = 2;
+	int32 SpiritHuntPerPlayerPerRound = 1;
+	int32 SpiritHuntExp = 2;
+	int32 QuestLoyaltyTo = 100;
+	int32 QuestCharmBonus = 5;
+	int32 QuestExpBonus = 5;
+	int32 ResourceCellMagic = 3;
+	int32 HighResourceCellMagic = 8;
+	int32 HarborResourceExtra = 2;
+	float SellItemRefundPercent = 50.f;
+	float SellUnitRefundPercent = 100.f;
+	int32 DetectionRadius = 1;
+	int32 DestroyedQuotaPercent = 40;
+	int32 DestructionStartRound = 4;
+	int32 MaxAllianceSize = 6;
+	float DetectCharmMax = 100.f;
+	float DetectLoyaltyMax = 100.f;
 
-	// ---------------- 格子 / 地图 ----------------
-	float HexRadius = 100.f;             // 厘米：格心到顶点
-	int32 AirdropFirstRound = 6;
-	int32 AirdropInterval = 4;
+	// ---------------- 经济 ----------------
+	int32 BaseIncome = 5;
+	int32 InterestPercent = 10;
+	int32 InterestCap = 5;
+	int32 RegionShareMinimum = 1;
+	int32 AirdropFirstRound = 2;            // 规则：R2 起约每 2 回合一次
+	int32 AirdropInterval = 2;
+
+	// ---------------- 等级 ----------------
+	/** 本级升到下一级所需经验（index=当前等级，1..8）；L9 封顶。来自 规则细则 §3.4 */
+	int32 ExpToNextLevel[10] = { 0, 6, 8, 10, 12, 14, 16, 18, 20, 0 };
+	/** 累计经验阈值（index=等级 1..9，与 规则细则 §3.4 表一致）。 */
+	int32 ExpCumulativeByLevel[10] = { 0, 0, 6, 14, 24, 36, 50, 66, 84, 104 };
+	/** 魔法储量 = 场上常规弈子上限（按等级 1..9）。 */
+	int32 DeployCapByLevel[10] = { 0, 3, 4, 4, 5, 5, 6, 7, 8, 9 };
+
+	// ---------------- 其它 ----------------
+	float HexRadius = 100.f;                // 厘米：格心到顶点
 };

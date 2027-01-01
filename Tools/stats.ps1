@@ -289,7 +289,7 @@ function Test-GameRecord {
         }
         if ($victoryOk) {
             $victoryType = [string]$Game.victory.type
-            $allowedTypes = @('only_master_left', 'grail_arrival', 'timeout', 'abort', 'error')
+            $allowedTypes = @('only_master_left', 'grail_arrival', 'hard_round_cap', 'timeout', 'abort', 'error')
             if ($allowedTypes -notcontains $victoryType) {
                 $errors.Add('victory.type 不在允许集合: ' + ($allowedTypes -join '/'))
             }
@@ -395,7 +395,7 @@ function Test-GameRecord {
             $errors.Add("一局只能有一个夺杯者（实际 $($winnerSeats.Count)）")
         }
         if ($victoryOk -and $victoryType) {
-            $legitTypes = @('only_master_left', 'grail_arrival')
+            $legitTypes = @('only_master_left', 'grail_arrival', 'hard_round_cap')
             if ($winnerSeats.Count -eq 1) {
                 if ($legitTypes -notcontains $victoryType) {
                     $errors.Add("victory.type=$victoryType 时不应有夺杯者")
@@ -416,8 +416,8 @@ function Test-GameRecord {
         }
         if ($Game.validForBalance -is [bool] -and $Game.validForBalance) {
             if ($winnerSeats.Count -ne 1) { $errors.Add('validForBalance=true 时必须恰有一个夺杯者') }
-            if ($victoryType -and @('only_master_left', 'grail_arrival') -notcontains $victoryType) {
-                $errors.Add('validForBalance=true 时 victory.type 必须是 only_master_left 或 grail_arrival')
+            if ($victoryType -and @('only_master_left', 'grail_arrival', 'hard_round_cap') -notcontains $victoryType) {
+                $errors.Add('validForBalance=true 时 victory.type 必须是 only_master_left / grail_arrival / hard_round_cap')
             }
             if ($null -ne $Game.PSObject.Properties['botTakeoverSeats']) {
                 $takeover = @($Game.botTakeoverSeats)

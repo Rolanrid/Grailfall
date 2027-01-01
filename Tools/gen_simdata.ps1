@@ -4,9 +4,9 @@
 
 .DESCRIPTION
     输出格式与 Doc\测试计划.md 的 v1 schema 相同，并带 simulated=true 标记。
-    默认夹具：6 个席位、3 个从者实例（servant.a/b/c）各 2 份；每个 3 局块内
-    每个席位恰好各用一次 a/b/c（拉丁方），所以席位×从者暴露均衡。默认把
-    servant.c 的强度权重设为 1.5（可用 -StrongWeight 改，-Fair 则全为 1），
+    默认夹具：6 个席位、3 个从者实例（Servant_Saber / Servant_Lancer / Servant_Caster）
+    各 2 份；每个 3 局块内每个席位恰好各用一次（拉丁方），暴露均衡。默认把
+    Servant_Caster 的强度权重设为 1.5（可用 -StrongWeight 改，-Fair 则全为 1），
     使脚本可以演示“能检出真实偏离、且不把席位偏差误报为从者偏差”。
 
     本脚本只是统计脚本的测试夹具；不要把它生成的文件当作平衡结论。
@@ -23,7 +23,7 @@
     基准种子（每条记录：seed = (Seed + 序号 * 7919) mod 2^31，步长 7919 与 2^31 互素）。
 
 .PARAMETER StrongWeight
-    servant.c 的相对强度权重，默认 1.5；其他从者为 1.0。
+    Servant_Caster 的相对强度权重，默认 1.5；其他从者为 1.0。
 
 .PARAMETER Fair
     所有从者权重都为 1.0（用于演示零假设；与 -StrongWeight 同时给时以 -Fair 为准）。
@@ -50,8 +50,8 @@ if ($Games -lt 1) { throw '-Games 必须 >= 1' }
 if ($Fair) { $StrongWeight = 1.0 }
 if ($StrongWeight -le 0) { throw '-StrongWeight 必须 > 0' }
 
-$Servants = @('servant.a', 'servant.b', 'servant.c')
-$StrongServant = 'servant.c'
+$Servants = @('Servant_Saber', 'Servant_Lancer', 'Servant_Caster')
+$StrongServant = 'Servant_Caster'
 $Design = if ($Fair) { 'sim.selftest.fair' } else { 'sim.selftest.servant-bias' }
 
 $script:SimX = 0
