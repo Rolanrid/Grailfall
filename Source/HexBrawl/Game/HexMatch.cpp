@@ -4599,9 +4599,25 @@ bool FHexMatch::SetPreferredEnemy(int32 Seat, int32 EnemySeat)
 		Log(TEXT("SetPreferredEnemy 被拒绝：本回合已指定过优先级"));
 		return false;
 	}
-	if (EnemySeat < 0 || EnemySeat > PlayerCount || EnemySeat == Seat)
+	if (EnemySeat < 1 || EnemySeat > PlayerCount || EnemySeat == Seat)
 	{
 		Log(TEXT("SetPreferredEnemy 被拒绝：目标席位无效"));
+		return false;
+	}
+	if (IsAlliedSeat(*this, Seat, EnemySeat))
+	{
+		Log(TEXT("SetPreferredEnemy 被拒绝：不能指定盟友"));
+		return false;
+	}
+	const FHexMatchPlayer* Enemy = GetPlayer(EnemySeat);
+	if (!Enemy || Enemy->bEliminated || Enemy->MasterHP <= 0.f)
+	{
+		Log(TEXT("SetPreferredEnemy 被拒绝：目标玩家已出局"));
+		return false;
+	}
+	if (!PlayerKnowsSeat(*P, EnemySeat))
+	{
+		Log(TEXT("SetPreferredEnemy 被拒绝：尚未知悉该玩家"));
 		return false;
 	}
 	P->PreferredEnemySeat = EnemySeat;
@@ -6618,67 +6634,148 @@ bool FHexMatch::CastSpell(int32 Seat, int32 BenchIndex, const TArray<int32>& Tar
 
 namespace
 {
-	FHexCoord GetBotGoal(const FHexMatch& M)
+	/**
+	 * bot 的目标格：R7 圣杯揭示前只在自己当前区域找未领取的资源/事件并避开可见敌人；
+	 * 只有圣杯已揭示后才读公开的 GrailCoord。绝不使用隐藏圣杯坐标或区域内部中心。
+	 */
+	FHexCoord GetBotGoal(const FHexMatch& M, int32 Seat)
 	{
+		const FHexMatchPlayer* Self = M.GetPlayer(Seat);
+		if (!Self || Self->bEliminated)
+		{
+			return FHexCoord(0, 0);
+		}
 		if (M.Rules.bEnableGrail && M.bGrailRevealed && M.MapData.HasGrailTile())
 		{
 			return M.MapData.GetGrailCoord();
 		}
-		for (const FHexRegion& Region : M.MapData.Regions)
+		const FHexRegion* Region = FindRegionAt(M, Self->MasterCoord);
+		if (!Region)
 		{
-			if (Region.Type == EHexRegionType::Grail)
-			{
-				// v0.2 的 Region.Center 就是隐藏的圣杯格；bot 只按公开的区域形状取几何中心，不偷看圣杯格。
-				if (Region.Cells.Num() > 0)
-				{
-					int32 SumQ = 0;
-					int32 SumR = 0;
-					for (const FHexCoord& Cell : Region.Cells)
-					{
-						SumQ += Cell.Q;
-						SumR += Cell.R;
-					}
-					const FHexCoord Mean(SumQ / Region.Cells.Num(), SumR / Region.Cells.Num());
-					FHexCoord Best = Region.Cells[0];
-					int32 BestDistance = TNumericLimits<int32>::Max();
-					for (const FHexCoord& Cell : Region.Cells)
-					{
-						if (M.DestroyedCells.Contains(Cell))
-						{
-							continue;
-						}
-						const int32 Distance = HexMap::Distance(Cell, Mean);
-						if (Distance < BestDistance || (Distance == BestDistance
-							&& (Cell.Q < Best.Q || (Cell.Q == Best.Q && Cell.R < Best.R))))
-						{
-							Best = Cell;
-							BestDistance = Distance;
-						}
-					}
-					return Best;
-				}
-				return Region.Center;
-			}
+			return Self->MasterCoord;
 		}
-		FHexCoord Best;
-		int32 BestLength = TNumericLimits<int32>::Max();
-		bool bFound = false;
-		for (const FHexTile& Tile : M.MapData.Tiles)
+		const TSet<FHexCoord> Vision = M.ComputeVision(Seat);
+		TArray<FHexCoord> Threats;
+		for (const FHexMatchPlayer& Other : M.Players)
 		{
-			if (M.DestroyedCells.Contains(Tile.Coord))
+			if (Other.Seat == Seat || Other.bEliminated || IsAlliedSeat(M, Seat, Other.Seat))
 			{
 				continue;
 			}
-			const int32 Length = HexMap::Length(Tile.Coord);
-			if (!bFound || Length < BestLength || (Length == BestLength && (Tile.Coord.Q < Best.Q
-				|| (Tile.Coord.Q == Best.Q && Tile.Coord.R < Best.R))))
+			for (const FHexMatchUnit& U : Other.Units)
 			{
-				Best = Tile.Coord;
-				BestLength = Length;
-				bFound = true;
+				if (U.bDeployed && U.HP > 0.f && Vision.Contains(U.Coord))
+				{
+					Threats.Add(U.Coord);
+				}
+			}
+			if (Other.bHasServant && !Other.Servant.State.bInSpiritForm && !Other.Servant.State.bPermanentlyDead
+				&& Other.Servant.State.HP > 0.f && Vision.Contains(Other.Servant.Coord))
+			{
+				Threats.Add(Other.Servant.Coord);
+			}
+			if (Other.MasterHP > 0.f && PlayerKnowsSeat(*Self, Other.Seat) && Vision.Contains(Other.MasterCoord))
+			{
+				Threats.Add(Other.MasterCoord);
 			}
 		}
-		return Best;
+		auto ThreatDistance = [&Threats](const FHexCoord& Coord)
+		{
+			int32 Best = 99;
+			for (const FHexCoord& Threat : Threats)
+			{
+				Best = FMath::Min(Best, HexMap::Distance(Coord, Threat));
+			}
+			return Best;
+		};
+		auto Consider = [&](const FHexCoord& Coord, bool& bFound, FHexCoord& Best, bool& bBestSafe,
+			int32& BestHome, int32& BestThreat, bool bSafe, int32 Home, int32 Threat)
+		{
+			bool bBetter = !bFound;
+			if (bFound)
+			{
+				if (bSafe != bBestSafe)
+				{
+					bBetter = bSafe;
+				}
+				else if (Home != BestHome)
+				{
+					bBetter = Home < BestHome;
+				}
+				else if (Threat != BestThreat)
+				{
+					bBetter = Threat > BestThreat;
+				}
+				else
+				{
+					bBetter = Coord.Q < Best.Q || (Coord.Q == Best.Q && Coord.R < Best.R);
+				}
+			}
+			if (bBetter)
+			{
+				bFound = true;
+				Best = Coord;
+				bBestSafe = bSafe;
+				BestHome = Home;
+				BestThreat = Threat;
+			}
+		};
+		// 优先资源（含高级资源），其次事件。两者都只看公开的格子类型与自己的视野。
+		for (int32 Pass = 0; Pass < 2; ++Pass)
+		{
+			bool bFound = false;
+			FHexCoord Best;
+			bool bBestSafe = false;
+			int32 BestHome = 0;
+			int32 BestThreat = -1;
+			for (const FHexCoord& Coord : Region->Cells)
+			{
+				if (!IsValidPlacementCell(M, Coord))
+				{
+					continue;
+				}
+				const FHexTile* Tile = FindTile(M, Coord);
+				if (!Tile)
+				{
+					continue;
+				}
+				const bool bResource = Tile->Kind == EHexTileKind::Resource || Tile->Kind == EHexTileKind::HighResource
+					|| (Tile->Kind == EHexTileKind::Event && Tile->EventType == EHexEventType::AdvancedResource);
+				const bool bEvent = Tile->Kind == EHexTileKind::Event;
+				if ((Pass == 0 && !bResource) || (Pass == 1 && !bEvent))
+				{
+					continue;
+				}
+				const int32 Threat = ThreatDistance(Coord);
+				const bool bSafe = Threat >= 3;
+				const int32 Home = HexMap::Distance(Self->MasterCoord, Coord);
+				Consider(Coord, bFound, Best, bBestSafe, BestHome, BestThreat, bSafe, Home, Threat);
+			}
+			if (bFound)
+			{
+				return Best;
+			}
+		}
+		// 没有资源/事件时，留在本区一个相对安全的格；御主当前格安全就原地待命，不往中心挤。
+		{
+			bool bFound = false;
+			FHexCoord Best = Self->MasterCoord;
+			bool bBestSafe = false;
+			int32 BestHome = 0;
+			int32 BestThreat = -1;
+			for (const FHexCoord& Coord : Region->Cells)
+			{
+				if (!IsValidPlacementCell(M, Coord))
+				{
+					continue;
+				}
+				const int32 Threat = ThreatDistance(Coord);
+				const bool bSafe = Threat >= 3;
+				const int32 Home = HexMap::Distance(Self->MasterCoord, Coord);
+				Consider(Coord, bFound, Best, bBestSafe, BestHome, BestThreat, bSafe, Home, Threat);
+			}
+			return bFound ? Best : Self->MasterCoord;
+		}
 	}
 
 	bool FindBotPlacementCell(const FHexMatch& M, int32 Seat, int32 Range, const FHexCoord& Goal, FHexCoord& OutCell)
@@ -7004,7 +7101,7 @@ namespace
 			return false;
 		}
 
-		const FHexCoord Goal = GetBotGoal(M);
+		const FHexCoord Goal = GetBotGoal(M, Seat);
 		const int32 BaseRange = Skill.RangeCells + P->Servant.SkillRangeAdd[SkillIndex];
 		const int32 MaxTargets = MaxTargetsFromEffects(Skill.Effects);
 		const bool bAllowSpirit = SkillHasEffect(Skill, EHexEffectType::KillSpiritServant);
@@ -7067,7 +7164,7 @@ namespace
 			return false;
 		}
 		const EHexPhase Current = M.Phase == EHexMatchPhase::P1 ? EHexPhase::P1 : EHexPhase::P2;
-		const FHexCoord Goal = GetBotGoal(M);
+		const FHexCoord Goal = GetBotGoal(M, Seat);
 		for (int32 BenchIndex = 0; BenchIndex < P->Bench.Num(); ++BenchIndex)
 		{
 			const FHexMatchBenchItem& BenchItem = P->Bench[BenchIndex];
@@ -7143,6 +7240,24 @@ namespace
 		return false;
 	}
 
+	bool BotPlayerHasVisibleUnit(const FHexMatch& M, const FHexMatchPlayer& Viewer, const FHexMatchPlayer& Target,
+		const TSet<FHexCoord>& Vision)
+	{
+		for (const FHexMatchUnit& U : Target.Units)
+		{
+			if (U.bDeployed && U.HP > 0.f && Vision.Contains(U.Coord))
+			{
+				return true;
+			}
+		}
+		if (Target.bHasServant && !Target.Servant.State.bInSpiritForm && !Target.Servant.State.bPermanentlyDead
+			&& Target.Servant.State.HP > 0.f && Vision.Contains(Target.Servant.Coord))
+		{
+			return true;
+		}
+		return Target.MasterHP > 0.f && PlayerKnowsSeat(Viewer, Target.Seat) && Vision.Contains(Target.MasterCoord);
+	}
+
 	bool BotTrySetPriority(FHexMatch& M, int32 Seat)
 	{
 		FHexMatchPlayer* P = M.GetPlayer(Seat);
@@ -7155,6 +7270,7 @@ namespace
 		bool bEnemyServant = false;
 		bool bEnemyRegular = false;
 		bool bAnyEnemy = false;
+		const TSet<FHexCoord> Vision = M.ComputeVision(Seat);
 		for (const FHexMatchPlayer& Enemy : M.Players)
 		{
 			if (Enemy.Seat == Seat || Enemy.bEliminated || IsAlliedSeat(M, Seat, Enemy.Seat))
@@ -7162,24 +7278,34 @@ namespace
 				continue;
 			}
 			bAnyEnemy = true;
-			if (PlayerKnowsSeat(*P, Enemy.Seat))
+			const bool bVisibleServant = Enemy.bHasServant && !Enemy.Servant.State.bInSpiritForm
+				&& !Enemy.Servant.State.bPermanentlyDead && Enemy.Servant.State.HP > 0.f
+				&& Vision.Contains(Enemy.Servant.Coord);
+			bool bVisibleRegular = false;
+			for (const FHexMatchUnit& U : Enemy.Units)
+			{
+				if (U.bDeployed && U.HP > 0.f && Vision.Contains(U.Coord))
+				{
+					bVisibleRegular = true;
+					break;
+				}
+			}
+			if (bVisibleServant)
+			{
+				bEnemyServant = true;
+			}
+			if (bVisibleRegular)
+			{
+				bEnemyRegular = true;
+			}
+			// R1–R2 不设 PreferredEnemy；且只对当前确实有可见单位（不是只知道暗棋坐标）的玩家设置。
+			if (M.Round >= 3 && PlayerKnowsSeat(*P, Enemy.Seat)
+				&& BotPlayerHasVisibleUnit(M, *P, Enemy, Vision))
 			{
 				if (BestPreferredSeat == INDEX_NONE || Enemy.Charm > BestCharm)
 				{
 					BestPreferredSeat = Enemy.Seat;
 					BestCharm = Enemy.Charm;
-				}
-			}
-			if (Enemy.bHasServant && !Enemy.Servant.State.bPermanentlyDead)
-			{
-				bEnemyServant = true;
-			}
-			for (const FHexMatchUnit& U : Enemy.Units)
-			{
-				if (U.bDeployed && U.HP > 0.f)
-				{
-					bEnemyRegular = true;
-					break;
 				}
 			}
 		}
@@ -7262,7 +7388,7 @@ bool FHexMatch::BotTakeAction(int32 Seat)
 			if (!Want.IsNone() && FindServantDef(Want))
 			{
 				FHexCoord Cell;
-				if (FindBotPlacementCell(*this, Seat, Rules.SummonRange, GetBotGoal(*this), Cell)
+				if (FindBotPlacementCell(*this, Seat, Rules.SummonRange, GetBotGoal(*this, Seat), Cell)
 					&& SummonServant(Seat, Want, Cell, 0))
 				{
 					return true;
@@ -7314,7 +7440,7 @@ bool FHexMatch::BotTakeAction(int32 Seat)
 			{
 				Range += 1;
 			}
-			const FHexCoord Goal = GetBotGoal(*this);
+			const FHexCoord Goal = GetBotGoal(*this, Seat);
 			for (const FHexMatchBenchItem& Item : P->Bench)
 			{
 				if (Item.Kind != EHexMatchBenchKind::Unit)
@@ -7345,7 +7471,7 @@ bool FHexMatch::BotTakeAction(int32 Seat)
 			return true;
 		}
 
-		const FHexCoord Goal = GetBotGoal(*this);
+		const FHexCoord Goal = GetBotGoal(*this, Seat);
 		for (const FHexMatchUnit& U : P->Units)
 		{
 			if (U.bDeployed && U.P1MoveRemaining > 0)

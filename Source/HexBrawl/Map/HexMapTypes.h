@@ -105,7 +105,7 @@ struct FHexMapGenOptions
 	int32 PlannedRounds = 30;             // 计划覆盖回合数（毁灭表固定 R4–R14，空投表到 R29）
 	int32 GrailApproachRound = 13;        // R13 靠近转化发生的回合（影响 helper 与空投模拟）
 
-	// 新毁灭表（规则 §2.8 v0.3）：R4–R14 每回合×每区，R14 末每非圣杯区保留 10%（DestroyQuota=90%）。
+	// 新毁灭表（规则 §2.8 v0.4）：R4–R14 每回合×每区，R14 末每非圣杯区保留 10%（DestroyQuota=90%）。
 	// 已移除的旧参数：TargetTileCount / MinTileCount / MaxTileCount / RegionCount /
 	// GrailRegionSize / ResourceFraction / EventFraction / HarborResourceBias /
 	// OldTownEventBias / DestroyFraction 系列 / AirdropFirstRound / AirdropInterval /
@@ -122,7 +122,7 @@ struct FHexTile
 	EHexTileKind Kind = EHexTileKind::Normal;
 	EHexEventType EventType = EHexEventType::None; // 仅事件格有效
 	int32 Height = 0;                              // 地形高度等级 0/1/2
-	bool bIsSpawnCandidate = false;                // 御主出生候选格（每个非圣杯区 1 个，共 7 个；永不毁灭，非资源/事件）
+	bool bIsSpawnCandidate = false;                // 御主出生候选格（每非圣杯区 1 个，共 7 个；必须在该区 10% 骨架触角远端、h0；永不毁灭、非资源/事件）
 };
 
 /** 一个连通区域（一片六边形格）。 */
